@@ -57,6 +57,8 @@ export interface RoomSettings {
   maxEncores: number;
   /** 리액션 이모지 사용자당 간격 (4-4, D-13) */
   reactionIntervalMs: number;
+  /** 시연용(DEMO_BOTS): 예시 참가자를 먼저 호명하고 사람은 마지막에 부른다. 기본 false = 모두 랜덤 */
+  examplesFirst: boolean;
 }
 
 export const DEFAULT_ROOM_SETTINGS: RoomSettings = {
@@ -70,6 +72,7 @@ export const DEFAULT_ROOM_SETTINGS: RoomSettings = {
   encoreMs: 60_000,
   maxEncores: 2,
   reactionIntervalMs: 1_000,
+  examplesFirst: false,
 };
 
 /** 실제 서비스의 산타 읽기 시간 어림값 */
@@ -1031,7 +1034,8 @@ export class Room {
     const r = this.#round;
     let speakerId: ParticipantId | undefined;
     while (r.queue.length > 0) {
-      const id = pick(r.queue, this.random);
+      const examples = this.settings.examplesFirst ? r.queue.filter((q) => this.#members.get(q)?.isExample) : [];
+      const id = pick(examples.length > 0 ? examples : r.queue, this.random);
       r.queue = r.queue.filter((q) => q !== id);
       if (this.#members.get(id)?.connectionId != null) {
         speakerId = id;

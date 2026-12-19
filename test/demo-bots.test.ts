@@ -13,7 +13,7 @@ function openLiveDemo(bots: number) {
     content,
     roomCode: '10',
     output: rec.output,
-    liveSettings: { speechMs: 60_000, ...SANTA_TIMING },
+    liveSettings: { speechMs: 60_000, ...SANTA_TIMING, examplesFirst: true },
     liveDriver: (room) => new SoloDirector(room, { bots }),
   });
   return { rooms, room: rooms.live };
@@ -52,6 +52,32 @@ describe('시연 모드: 라이브 방 예시 참가자', () => {
     expect(phases).toContain('speaking');
     expect(phases.at(-1)).toBe('finale');
     rooms.dispose();
+  });
+
+  it('사람은 항상 마지막 순서로 호명되고, 자기 차례에 발표를 시작·종료할 수 있다', () => {
+    for (let trial = 0; trial < 5; trial++) {
+      const { room, rooms } = openLiveDemo(4);
+      const joined = room.join({ connectionId: 'me' });
+      if (!joined.ok) throw new Error(joined.error);
+      const me = joined.data.participantId;
+      const order: string[] = [];
+      let presented = false;
+      for (let i = 0; i < 30 * 60 && room.phase !== 'finale'; i++) {
+        vi.advanceTimersByTime(1_000);
+        const s = room.snapshot();
+        if (s.stage && order.at(-1) !== s.stage.speakerId) order.push(s.stage.speakerId);
+        if (!presented && s.phase === 'calling' && s.stage?.speakerId === me && room.startSpeech(me, s.turn).ok) {
+          presented = true;
+          vi.advanceTimersByTime(5_000);
+          expect(room.endSpeech(me, room.snapshot().turn).ok).toBe(true);
+        }
+      }
+      expect(order).toHaveLength(5);
+      expect(order.at(-1)).toBe(me);
+      expect(presented).toBe(true);
+      expect(room.phase).toBe('finale');
+      rooms.dispose();
+    }
   });
 
   it('봇 4명이면 다섯 번째 사람 다음은 방이 가득 찬다', () => {
