@@ -88,6 +88,11 @@ export function registerSocket(io: TypedServer, rooms: RoomRegistry, config: Con
       withSession(socket, ackRaw, (room, id) => room.chat(id, req.text));
     });
 
+    socket.on('card:submit', (req, ackRaw) => {
+      if (!isTextPayload(req)) return safeAck(ackRaw)(reject('invalid_input'));
+      withSession(socket, ackRaw, (room, id) => room.submitCard(id, req.text));
+    });
+
     socket.on('host:command', (req, ackRaw) => {
       if (!isHostCommand(req)) return safeAck(ackRaw)(reject('invalid_input'));
       withSession(socket, ackRaw, (room, id) => room.hostCommand(id, req));

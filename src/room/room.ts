@@ -26,10 +26,12 @@ import {
   type SelfState,
   type ServerToClientEvents,
   type Stage,
+  type TmiCard,
   type TopicCard,
   type VoiceFloor,
 } from '../contract.js';
 import { composeLine, joinNicknames, type ComposedLine, type SantaVars } from '../santa/lines.js';
+import { containsPersonalInfo } from '../safety/pii.js';
 import { noVoice, type VoiceGate } from '../voice/gate.js';
 import { pick, pickCharacter, pickNickname, type Random } from './identity.js';
 
@@ -138,6 +140,8 @@ interface Round {
   welcomed: boolean;
   /** 이번 회차에 호명한 적이 있는지 (next_call 여부) */
   called: boolean;
+  /** TMI 카드. 회차 동안만 메모리에 두고 작성자는 바깥에 내리지 않는다 (4-7) */
+  cards: { card: TmiCard; authorId: ParticipantId }[];
   /** 발표자 → 공감을 보낸 사람. 수치는 마무리에서도 바깥에 내리지 않는다 (4-3, D-22) */
   empathy: Map<ParticipantId, Set<ParticipantId>>;
   stage: Stage | null;
@@ -157,6 +161,7 @@ function newRound(): Round {
     usedTopicIds: new Set(),
     welcomed: false,
     called: false,
+    cards: [],
     empathy: new Map(),
     stage: null,
     result: null,
@@ -289,7 +294,7 @@ export class Room {
     return {
       participantId: m.id,
       sessionToken: m.sessionToken,
-      cardSubmitted: false,
+      cardSubmitted: this.#round.cards.some((c) => c.authorId === id),
       empathyGivenTo: [...this.#round.empathy].filter(([, givers]) => givers.has(id)).map(([speaker]) => speaker),
       encoreRequested: false,
       stopRequested: false,
@@ -313,6 +318,9 @@ export class Room {
       existing.connectionId = opts.connectionId;
       if (opts.isHost) existing.isHost = true;
       this.changed();
+      if (this.#round.phase === 'finale' && this.#round.result?.winners.some((w) => w.id === existing.id)) {
+        queueMicrotask(() => this.#output.send(this, existing.id, 'reward:cards', { cards: this.cardsFor(existing.id) }));
+      }
       return ok(this.selfState(existing.id)!);
     }
 
@@ -410,6 +418,8 @@ export class Room {
     this.#clearSpeechTimers();
     this.#round.stage = null;
     this.#round.phase = 'ended';
+    // 카드는 회차 종료 후 삭제한다 (4-7)
+    this.#round.cards = [];
     this.changed();
     return okNull;
   }
@@ -744,7 +754,40 @@ export class Room {
 
   /** 선물 박스 카드 수. 산타 기본 카드 1장 포함 (#7) */
   protected cardCount(): number {
-    return 1;
+    return this.#round.cards.length + 1;
+  }
+
+  // ─── TMI 카드 (#7) ─────────────────────────────────────────────────
+
+  /**
+   * TMI 카드 제출. 한 사람 한 장, 80자 이내, 연락처·실명 필터 (4-7, D-12).
+   * 건너뛰려면 보내지 않는다. 혼자 체험의 예시 카드는 isExample 참가자가 같은 경로로 넣는다.
+   */
+  submitCard(id: ParticipantId, text: string): Ack {
+    const m = this.#members.get(id);
+    if (!m) return fail('not_joined');
+    const r = this.#round;
+    if (r.phase === 'finale' || r.phase === 'ended') return fail('wrong_phase');
+    if (r.cards.some((c) => c.authorId === id)) return fail('duplicate');
+    const body = text.trim();
+    if (body.length === 0 || body.length > LIMITS.cardMaxLength) return fail('invalid_input');
+    if (containsPersonalInfo(body)) return fail('filtered');
+    r.cards.push({ card: { id: randomUUID(), text: body, source: m.isExample ? 'example' : 'participant' }, authorId: id });
+    this.changed();
+    return okNull;
+  }
+
+  /** 공감왕 한 명이 받을 카드: 산타 기본 카드 + 본인이 쓴 것을 뺀 모든 카드 (4-7) */
+  cardsFor(id: ParticipantId): TmiCard[] {
+    const santa: TmiCard = { id: 'santa', text: this.content.santaCard.text, source: 'santa' };
+    return [santa, ...this.#round.cards.filter((c) => c.authorId !== id).map((c) => ({ ...c.card }))];
+  }
+
+  /** 선물 박스: 카드 내용은 공감왕에게만 보낸다. 공동 1등이면 각자 모든 카드를 받는다 */
+  #deliverCards(): void {
+    for (const w of this.#round.result?.winners ?? []) {
+      this.#output.send(this, w.id, 'reward:cards', { cards: this.cardsFor(w.id) });
+    }
   }
 
   /** 다음 호명 또는 발표 마감 */
@@ -796,6 +839,7 @@ export class Room {
     }
     this.say('closing');
     this.changed();
+    this.#deliverCards();
   }
 
   #checkCalled(id: ParticipantId, turn: number): Ack | null {
