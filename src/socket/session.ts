@@ -5,6 +5,8 @@ import type { Room } from '../room/room.js';
 /** socket.data에 붙는 입장 정보 */
 export interface SocketData {
   session?: { room: Room; participantId: ParticipantId };
+  /** 호출 제한용 클라이언트 IP */
+  ip?: string;
 }
 
 type AckFn<T> = (res: Ack<T>) => void;

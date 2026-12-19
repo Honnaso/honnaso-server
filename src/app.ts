@@ -14,15 +14,26 @@ export interface App {
   rooms: RoomRegistry;
 }
 
-export async function buildApp(config: Config): Promise<App> {
+export interface BuildOptions {
+  /** 테스트에서 로그를 받아 보기 위한 출력 */
+  logStream?: { write(line: string): void };
+}
+
+export async function buildApp(config: Config, options: BuildOptions = {}): Promise<App> {
   // 요청 본문은 로그에 남기지 않는다 (fastify 기본 로거는 method/url/status만 기록).
-  const http = Fastify({ logger: { level: config.logLevel } });
+  // 소켓 이벤트 페이로드(채팅, 카드, 운영자 키)는 어디에도 로그로 남기지 않는다 (#13).
+  const http = Fastify({
+    logger: options.logStream
+      ? { level: config.logLevel, stream: options.logStream }
+      : { level: config.logLevel },
+  });
 
   await http.register(cors, { origin: config.clientOrigins });
   registerHealth(http);
 
   const io: TypedServer = new Server(http.server, {
     cors: { origin: config.clientOrigins },
+    maxHttpBufferSize: config.limits.maxMessageBytes,
   });
   const rooms = new RoomRegistry({
     content,

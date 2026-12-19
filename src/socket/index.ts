@@ -2,6 +2,7 @@ import type { Ack, ParticipantId, SelfState } from '../contract.js';
 import type { Config } from '../config.js';
 import type { RoomRegistry } from '../room/registry.js';
 import type { Room } from '../room/room.js';
+import { ConnectionCounter, RateLimiter, clientIp } from '../safety/rate-limit.js';
 import type { TypedServer } from './output.js';
 import {
   isHostCommand,
@@ -21,7 +22,26 @@ type TypedSocket = Parameters<Parameters<TypedServer['on']>[1]>[0];
  * 입력을 검증한 뒤 room 메서드를 호출한다. 페이로드(채팅, 카드, 운영자 키 등)는 로그에 남기지 않는다.
  */
 export function registerSocket(io: TypedServer, rooms: RoomRegistry, config: Config): void {
+  const limiter = new RateLimiter(config.limits.eventsPerSecond, config.limits.eventBurst);
+  const connections = new ConnectionCounter(config.limits.connectionsPerIp);
+
+  // IP별 동시 연결 제한 (#13)
+  io.use((socket, next) => {
+    const ip = clientIp(socket.handshake.headers, socket.handshake.address);
+    if (!connections.acquire(ip)) return next(new Error('rate_limited'));
+    socket.data.ip = ip;
+    socket.once('disconnect', () => connections.release(ip));
+    next();
+  });
+
   io.on('connection', (socket) => {
+    // IP별 호출 제한 (#13). 넘치면 처리하지 않고 rate_limited로 답한다
+    socket.use((packet, next) => {
+      if (limiter.take(socket.data.ip ?? socket.handshake.address)) return next();
+      const ack = packet[packet.length - 1];
+      if (typeof ack === 'function') ack(reject('rate_limited'));
+    });
+
     socket.on('room:join', (req, ackRaw) => {
       const ack = safeAck<SelfState>(ackRaw);
       if (!isJoinRequest(req)) return ack(reject('invalid_input'));

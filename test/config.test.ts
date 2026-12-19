@@ -11,6 +11,7 @@ describe('loadConfig', () => {
       roomCode: null,
       operatorKey: null,
       speechSeconds: 300,
+      limits: expect.any(Object),
     });
   });
 
