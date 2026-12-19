@@ -29,6 +29,7 @@ import {
   type TopicCard,
   type VoiceFloor,
 } from '../contract.js';
+import { composeLine, joinNicknames, type SantaVars } from '../santa/lines.js';
 import { noVoice, type VoiceGate } from '../voice/gate.js';
 import { pick, pickCharacter, pickNickname, type Random } from './identity.js';
 
@@ -119,6 +120,10 @@ interface Round {
   /** 발표 시작까지 간 사람 중 잠깐만요로 중단된 사람 (4-6) */
   interrupted: Set<ParticipantId>;
   usedTopicIds: Set<string>;
+  /** 이번 회차에 환영 안내를 했는지 */
+  welcomed: boolean;
+  /** 이번 회차에 호명한 적이 있는지 (next_call 여부) */
+  called: boolean;
   /** 발표자 → 공감을 보낸 사람. 수치는 마무리에서도 바깥에 내리지 않는다 (4-3, D-22) */
   empathy: Map<ParticipantId, Set<ParticipantId>>;
   stage: Stage | null;
@@ -136,6 +141,8 @@ function newRound(): Round {
     spoken: new Set(),
     interrupted: new Set(),
     usedTopicIds: new Set(),
+    welcomed: false,
+    called: false,
     empathy: new Map(),
     stage: null,
     result: null,
@@ -178,6 +185,8 @@ export class Room {
   #speechTimer: ReturnType<typeof setTimeout> | null = null;
   #warningTimer: ReturnType<typeof setTimeout> | null = null;
   #santaSeq = 0;
+  /** 최근 산타 멘트 3개 (5-4 recent_lines) */
+  #recentLines: string[] = [];
   readonly #drawTopic: (usedIds: ReadonlySet<string>) => TopicCard | null;
   readonly #voice: VoiceGate;
   /** 지금 발언권을 가진 사람. 한 번에 한 명뿐이다 (4-2) */
@@ -303,6 +312,12 @@ export class Room {
       connectionId: opts.connectionId,
     };
     this.#members.set(member.id, member);
+    if (!member.isExample && this.#round.phase === 'lobby' && !this.#round.welcomed) {
+      this.#round.welcomed = true;
+      this.say('welcome');
+      this.say('rules');
+      this.say('card_prompt');
+    }
     this.changed();
     return ok(this.selfState(member.id)!);
   }
@@ -317,7 +332,10 @@ export class Room {
     m.connectionId = null;
     const stage = this.#round.stage;
     if (stage?.speakerId === id) {
-      if (this.#round.phase === 'calling') return this.#advance();
+      if (this.#round.phase === 'calling') {
+        this.say('speaker_pass');
+        return this.#advance();
+      }
       if (this.#round.phase === 'speaking') return this.finishSpeech('disconnected');
     }
     this.changed();
@@ -388,6 +406,7 @@ export class Room {
     stage.respondBy = null;
     stage.topic = this.#drawTopic(this.#round.usedTopicIds);
     if (stage.topic) this.#round.usedTopicIds.add(stage.topic.id);
+    this.#sayTopic();
     this.changed();
     return okNull;
   }
@@ -405,6 +424,7 @@ export class Room {
       this.#round.usedTopicIds.add(next.id);
     }
     stage.topicRedrawn = true;
+    this.#sayTopic();
     this.changed();
     return okNull;
   }
@@ -414,6 +434,7 @@ export class Room {
     const check = this.#checkCalled(id, turn);
     if (check) return check;
     if (this.#round.stage!.accepted) return fail('wrong_phase');
+    this.say('speaker_pass');
     this.#advance();
     return okNull;
   }
@@ -478,8 +499,10 @@ export class Room {
     r.spoken.add(r.stage.speakerId);
     if (reason === 'interrupted') {
       r.interrupted.add(r.stage.speakerId);
+      this.say('interrupt');
       return this.#advance();
     }
+    this.say(reason === 'time_up' ? 'time_up' : 'speaker_done');
     r.phase = 'empathy';
     r.stage.empathyClosesAt = Date.now() + this.settings.empathyWindowMs;
     const turn = this.#turn;
@@ -557,15 +580,26 @@ export class Room {
   }
 
   /**
-   * 산타 멘트를 현재 자막으로 둔다. 지금은 5-5 대체 멘트를 그대로 쓴다 (#9에서 템플릿·검증을 붙인다).
+   * 산타 멘트를 현재 자막으로 둔다. LLM은 D-04로 꺼져 있어 5-5 대체 멘트에 값을 채워 쓴다 (#9).
    * 발표 중 안내(time_warning, extend)는 delivery가 caption이라 음성 없이 자막·효과음만 나간다.
    */
-  protected say(intent: SantaIntent, vars: Record<string, string> = {}): void {
-    const line = this.content.fallbackLines.find((l) => l.intent === intent);
-    if (!line) return;
-    const text = line.line.replace(/\{(\w+)\}/g, (_m, key: string) => vars[key] ?? '');
+  protected say(intent: SantaIntent, vars: SantaVars = {}): void {
+    const line = composeLine(this.content, intent, vars);
     this.#santaSeq += 1;
-    this.#santa = { seq: this.#santaSeq, turn: this.#turn, intent, text, delivery: line.delivery };
+    this.#santa = { seq: this.#santaSeq, turn: this.#turn, ...line };
+    this.#recentLines = [...this.#recentLines, line.text].slice(-3);
+  }
+
+  /** 주제 공개: 뽑힌 주제 문구를 그대로 읽는다 (5-2) */
+  #sayTopic(): void {
+    const stage = this.#round.stage;
+    if (!stage?.topic) return;
+    this.say('speaker_start', { nickname: this.#members.get(stage.speakerId)?.nickname ?? '', topic: stage.topic.text });
+  }
+
+  /** 최근 산타 멘트 3개 */
+  get recentLines(): readonly string[] {
+    return this.#recentLines;
   }
 
   /** 새 회차 준비 직후 */
@@ -669,10 +703,16 @@ export class Room {
     this.#turn += 1;
     r.phase = 'calling';
     r.stage = emptyStage(speakerId, Date.now() + this.settings.callTimeoutMs);
+    if (r.called) this.say('next_call');
+    r.called = true;
+    this.say('call_speaker', { nickname: this.#members.get(speakerId)?.nickname ?? '' });
     const turn = this.#turn;
     this.#setTimer(this.settings.callTimeoutMs, () => {
       const stage = this.#round.stage;
-      if (this.#turn === turn && this.#round.phase === 'calling' && stage && !stage.accepted) this.#advance();
+      if (this.#turn === turn && this.#round.phase === 'calling' && stage && !stage.accepted) {
+        this.say('silence');
+        this.#advance();
+      }
     });
     this.changed();
   }
@@ -683,6 +723,12 @@ export class Room {
     r.stage = null;
     r.phase = 'finale';
     r.result = this.computeResult();
+    if (r.result.winners.length > 0) {
+      this.say('reward_announce', { nicknames: joinNicknames(r.result.winners.map((w) => w.nickname)) });
+    } else {
+      this.say('reward_none');
+    }
+    this.say('closing');
     this.changed();
   }
 
