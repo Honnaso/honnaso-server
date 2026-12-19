@@ -29,7 +29,7 @@ import {
   type TopicCard,
   type VoiceFloor,
 } from '../contract.js';
-import { composeLine, joinNicknames, type SantaVars } from '../santa/lines.js';
+import { composeLine, joinNicknames, type ComposedLine, type SantaVars } from '../santa/lines.js';
 import { noVoice, type VoiceGate } from '../voice/gate.js';
 import { pick, pickCharacter, pickNickname, type Random } from './identity.js';
 
@@ -46,6 +46,12 @@ export interface RoomSettings {
   speechMs: number;
   /** 남은 시간 안내 시점 (5-5 time_warning) */
   warningBeforeEndMs: number;
+  /**
+   * 산타 음성 멘트가 발언권을 잡는 시간 = max(santaMinMs, 글자 수 × santaMsPerChar) (5-8, #10).
+   * 서버는 TTS를 하지 않으므로(D-03) 클라이언트 읽기 시간을 글자 수로 어림한다. 0이면 기다리지 않는다.
+   */
+  santaMsPerChar: number;
+  santaMinMs: number;
 }
 
 export const DEFAULT_ROOM_SETTINGS: RoomSettings = {
@@ -55,6 +61,14 @@ export const DEFAULT_ROOM_SETTINGS: RoomSettings = {
   empathyWindowMs: 10_000,
   speechMs: 5 * 60_000,
   warningBeforeEndMs: 60_000,
+  santaMsPerChar: 0,
+  santaMinMs: 0,
+};
+
+/** 실제 서비스의 산타 읽기 시간 어림값 */
+export const SANTA_TIMING: Pick<RoomSettings, 'santaMsPerChar' | 'santaMinMs'> = {
+  santaMsPerChar: 150,
+  santaMinMs: 1500,
 };
 
 type EventArgs<E extends keyof ServerToClientEvents> = Parameters<ServerToClientEvents[E]>;
@@ -187,6 +201,9 @@ export class Room {
   #santaSeq = 0;
   /** 최근 산타 멘트 3개 (5-4 recent_lines) */
   #recentLines: string[] = [];
+  /** 차례를 기다리는 산타 멘트. 한 번에 하나씩, 발표자가 말하는 동안 음성 멘트는 기다린다 (5-8) */
+  #santaQueue: (ComposedLine & { turn: number })[] = [];
+  #santaTimer: ReturnType<typeof setTimeout> | null = null;
   readonly #drawTopic: (usedIds: ReadonlySet<string>) => TopicCard | null;
   readonly #voice: VoiceGate;
   /** 지금 발언권을 가진 사람. 한 번에 한 명뿐이다 (4-2) */
@@ -372,6 +389,7 @@ export class Room {
   /** 방 열기: 새 회차를 lobby로 준비한다. 공감·카드·대기열은 넘기지 않고 끊긴 참가자는 정리한다 (3절, D-16) */
   openRound(): Ack {
     this.revokeFloor();
+    this.#clearSanta();
     this.#clearTimer();
     this.#clearSpeechTimers();
     this.#round = newRound();
@@ -387,6 +405,7 @@ export class Room {
   endRound(): Ack {
     if (this.#round.phase === 'ended') return fail('wrong_phase');
     this.revokeFloor();
+    this.#clearSanta();
     this.#clearTimer();
     this.#clearSpeechTimers();
     this.#round.stage = null;
@@ -466,6 +485,7 @@ export class Room {
     if (check) return check;
     const stage = this.#round.stage!;
     if (!stage.accepted) return fail('wrong_phase');
+    if (this.#voiceFloor === 'santa') return fail('wrong_phase');
     stage.startedAt = Date.now();
     stage.endsAt = stage.startedAt + this.settings.speechMs;
     this.#round.phase = 'speaking';
@@ -522,6 +542,7 @@ export class Room {
     const stage = this.#round.stage;
     if (!stage) return;
     this.revokeFloor();
+    if (this.#voiceFloor === 'santa') return;
     this.#floorHolder = { id: stage.speakerId, turn: this.#turn };
     this.#voiceFloor = 'speaker';
     this.#voice.grant(this.id, stage.speakerId, this.#turn);
@@ -533,6 +554,7 @@ export class Room {
     this.#floorHolder = null;
     if (this.#voiceFloor === 'speaker') this.#voiceFloor = null;
     if (holder) this.#voice.revoke(this.id, holder.id, holder.turn);
+    this.#playSanta(false);
   }
 
   /** 운영자 강제 음소거: 현재 발표의 발언권을 즉시 회수한다. 늦은 명령은 turn으로 거른다 (4-10) */
@@ -584,10 +606,54 @@ export class Room {
    * 발표 중 안내(time_warning, extend)는 delivery가 caption이라 음성 없이 자막·효과음만 나간다.
    */
   protected say(intent: SantaIntent, vars: SantaVars = {}): void {
-    const line = composeLine(this.content, intent, vars);
-    this.#santaSeq += 1;
-    this.#santa = { seq: this.#santaSeq, turn: this.#turn, ...line };
-    this.#recentLines = [...this.#recentLines, line.text].slice(-3);
+    this.#santaQueue.push({ ...composeLine(this.content, intent, vars), turn: this.#turn });
+    this.#playSanta(false);
+  }
+
+  /**
+   * 큐의 다음 멘트를 자막으로 올린다 (#10).
+   * - 음성 멘트는 발언권(voiceFloor 'santa')을 잡고, 그동안 발표자는 시작할 수 없다
+   * - 발표자가 말하는 동안 음성 멘트는 기다리고, 자막 전용 멘트(time_warning, extend)만 바로 나간다
+   */
+  #playSanta(emit: boolean): void {
+    while (!this.#santaTimer && this.#santaQueue.length > 0) {
+      // 발표 중에는 음성 멘트를 건너뛰고 자막 전용 멘트만 먼저 낸다
+      const index = this.#santaQueue.findIndex((l) => l.delivery !== 'voice' || this.#voiceFloor !== 'speaker');
+      if (index < 0) break;
+      const next = this.#santaQueue.splice(index, 1)[0]!;
+      this.#santaSeq += 1;
+      this.#santa = { seq: this.#santaSeq, turn: next.turn, intent: next.intent, text: next.text, delivery: next.delivery };
+      this.#recentLines = [...this.#recentLines, next.text].slice(-3);
+      if (next.delivery !== 'voice') continue;
+      const ms = Math.max(this.settings.santaMinMs, next.text.length * this.settings.santaMsPerChar);
+      if (ms <= 0) continue;
+      this.#voiceFloor = 'santa';
+      this.#santaTimer = setTimeout(() => {
+        this.#santaTimer = null;
+        if (this.#disposed) return;
+        if (this.#voiceFloor === 'santa') this.#voiceFloor = null;
+        this.#playSanta(true);
+      }, ms);
+    }
+    if (emit) this.changed();
+  }
+
+  #clearSanta(): void {
+    if (this.#santaTimer) clearTimeout(this.#santaTimer);
+    this.#santaTimer = null;
+    this.#santaQueue = [];
+    if (this.#voiceFloor === 'santa') this.#voiceFloor = null;
+  }
+
+  /**
+   * 산타 오디오 전달 (5-8, D-20). 지금 자막과 seq·turn이 같을 때만 보내고 늦게 온 오디오는 버린다.
+   * 서버 TTS는 D-03으로 없어 지금은 부르는 곳이 없다.
+   */
+  sendSantaAudio(seq: number, url: string): boolean {
+    const santa = this.#santa;
+    if (!santa || santa.seq !== seq || santa.turn !== this.#turn || santa.delivery !== 'voice') return false;
+    this.#output.broadcast(this, 'santa:audio', { seq, turn: santa.turn, url });
+    return true;
   }
 
   /** 주제 공개: 뽑힌 주제 문구를 그대로 읽는다 (5-2) */
@@ -768,6 +834,7 @@ export class Room {
   /** 방을 버릴 때 호출한다. 타이머와 진행 중인 요청을 정리한다. */
   dispose(): void {
     this.revokeFloor();
+    this.#clearSanta();
     this.#clearTimer();
     this.#clearSpeechTimers();
     this.#disposed = true;
