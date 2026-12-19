@@ -6,10 +6,14 @@ import { afterEach, describe, expect, expectTypeOf, it } from 'vitest';
 import {
   SANTA_INTENTS,
   type ClientToServerEvents,
+  type JoinRequest,
+  type PublicParticipant,
   type PublicState,
   type RoundResult,
+  type SelfState,
   type ServerToClientEvents,
   type Stage,
+  type VoiceToken,
 } from '../src/contract.js';
 
 describe('SANTA_INTENTS', () => {
@@ -25,6 +29,15 @@ describe('공개 상태에 공감 수를 싣지 않는다 (4-3)', () => {
     expectTypeOf<Extract<Keys, `${string}${'count' | 'Count'}${string}`>>().toEqualTypeOf<
       'encoreCount' | 'cardCount'
     >();
+  });
+});
+
+describe('운영자 키 (D-14)', () => {
+  it('라이브 입장에만 operatorKey가 있고, 응답·상태 타입에는 키가 없다', () => {
+    expectTypeOf<Extract<JoinRequest, { mode: 'live' }>['operatorKey']>().toEqualTypeOf<string | undefined>();
+    expectTypeOf<Extract<JoinRequest, { mode: 'solo' }>>().not.toHaveProperty('operatorKey');
+    type ResponseKeys = keyof PublicState | keyof SelfState | keyof PublicParticipant | keyof VoiceToken;
+    expectTypeOf<Extract<ResponseKeys, `${string}${'key' | 'Key'}${string}`>>().toBeNever();
   });
 });
 
@@ -56,11 +69,13 @@ describe('Socket.IO 타입 연결', () => {
       result: null,
     };
 
+    const voice: VoiceToken = { url: 'wss://livekit.example', token: 't', canPublish: true, turn: 3 };
     io.on('connection', (socket) => {
       socket.on('call:accept', ({ turn }, ack) => {
         if (turn !== 3) return ack({ ok: false, error: 'stale_turn' });
         ack({ ok: true, data: null });
         socket.emit('room:state', snapshot);
+        socket.emit('voice:token', voice);
       });
     });
 
@@ -74,8 +89,10 @@ describe('Socket.IO 타입 연결', () => {
     };
 
     const received = new Promise<PublicState>((resolve) => client.once('room:state', resolve));
+    const token = new Promise<VoiceToken>((resolve) => client.once('voice:token', resolve));
     expect(await client.emitWithAck('call:accept', { turn: 2 })).toEqual({ ok: false, error: 'stale_turn' });
     expect(await client.emitWithAck('call:accept', { turn: 3 })).toEqual({ ok: true, data: null });
     expect(await received).toEqual(snapshot);
+    expect(await token).toEqual(voice);
   });
 });

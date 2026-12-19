@@ -100,9 +100,9 @@ export interface PublicParticipant {
   id: ParticipantId;
   /** 랜덤 별명 (4-1) */
   nickname: string;
-  /** 캐릭터 식별자. 캐릭터 목록은 명세에 없다 */
+  /** 캐릭터 id. content/characters.json의 id (D-26) */
   character: string;
-  /** 운영자(호스트) [제안] (4-1, 4-10) */
+  /** 운영자(호스트). 입장 때 OPERATOR_KEY와 같은 operatorKey를 보낸 사람 (4-10, D-14) */
   isHost: boolean;
   /** 혼자 체험의 봇·예시 참가자. 화면에 "예시"로 표시한다 (4-9) */
   isExample: boolean;
@@ -128,15 +128,15 @@ export interface Stage {
   topic: TopicCard | null;
   /** 주제 다시 뽑기를 썼는지. 1회 [제안] (4-8) */
   topicRedrawn: boolean;
-  /** 호명 응답 마감 시각. 지나면 무응답으로 다음 사람 (3절). 대기 시간 수치는 서버 설정값 */
+  /** 호명 응답 마감 시각. 지나면 무응답으로 다음 사람 (3절). 기본 15초, 서버 설정값 (D-09) */
   respondBy: Timestamp | null;
   /** 발표 시작 시각 */
   startedAt: Timestamp | null;
   /** 발표 종료 예정 시각. 최대 5분은 서버 설정값이고 앵콜로 늘어날 수 있다 (4-2, 4-5) */
   endsAt: Timestamp | null;
-  /** 앵콜로 시간이 추가된 횟수. 최대 2회 [제안] (4-5) */
+  /** 앵콜로 시간이 추가된 횟수. 성립 즉시 +1분, 최대 2회 [제안] (4-5, D-19). 요청 수는 어디에도 싣지 않는다 */
   encoreCount: number;
-  /** 발표자가 앵콜을 거절했는지 [제안] (4-5) */
+  /** 발표자가 앵콜을 거절했는지. 거절하면 추가분을 회수하고 이 발표에서는 더 늘리지 않는다 (4-5, D-19) */
   encoreDeclined: boolean;
   /** 공감 마감 시각. 발표 종료 후 10초 [제안] (4-3) */
   empathyClosesAt: Timestamp | null;
@@ -189,7 +189,7 @@ export interface ParticipantRef {
   nickname: string;
 }
 
-/** 마무리 결과. 공감 수와 순위는 싣지 않는다 (4-3) */
+/** 마무리 결과. 공감 수와 순위는 마무리에서도 싣지 않는다 (4-3, D-22) */
 export interface RoundResult {
   /** 공감왕. 동점이면 전원 공동 1등, 공감이 0개면 빈 배열 (4-3) */
   winners: ParticipantRef[];
@@ -204,7 +204,7 @@ export interface PublicState {
   /** 스냅샷을 만든 서버 시각 */
   serverTime: Timestamp;
   mode: RoomMode;
-  /** 라이브 방 코드. 체험 방은 null */
+  /** 라이브 방 코드. 서버 환경 변수 ROOM_CODE 하나이고 방도 하나다 (D-15). 체험 방은 null */
   roomCode: string | null;
   phase: Phase;
   /** 현재 발언 순번. 첫 호명 전에는 0. 호명할 때마다 1씩 늘고 방이 살아 있는 동안 줄지 않는다 */
@@ -238,12 +238,31 @@ export interface SelfState {
 
 // ─── 일회성 이벤트 페이로드 ─────────────────────────────────────────────
 
-/** 산타 음성. seq와 turn이 지금 화면의 PublicState.santa와 같을 때만 재생한다 (5-8) */
+/**
+ * 산타 음성. seq와 turn이 지금 화면의 PublicState.santa와 같을 때만 재생한다 (5-8)
+ * 이 이벤트가 오지 않으면 자막만 보여 준다 (D-20)
+ */
 export interface SantaAudio {
   seq: number;
   turn: number;
-  /** 재생할 오디오 주소 */
+  /** 재생할 오디오의 서버 주소 하나 (D-20) */
   url: string;
+}
+
+/**
+ * 음성 송출(LiveKit) 접속 정보. 본인에게만 보낸다 (D-11, D-18)
+ * 입장하면 구독 전용 토큰을 받고, 발언권이 바뀔 때마다 새로 받는다.
+ * 발언권 부여·회수는 서버가 LiveKit 권한으로 처리하므로 canPublish는 화면 표시와 송출 시작 판단에만 쓴다.
+ */
+export interface VoiceToken {
+  /** LiveKit 서버 주소 */
+  url: string;
+  /** 본인 전용 접속 토큰. 다른 사람에게 보내거나 저장하지 않는다 */
+  token: string;
+  /** 발행 권한. 현재 발표자만 true, 관객은 구독 전용 */
+  canPublish: boolean;
+  /** 이 토큰을 발급한 순번. 현재 turn과 다르면 송출을 시작하지 않는다 */
+  turn: number;
 }
 
 /** 채팅. 서버는 저장하지 않고 전달만 한다 */
@@ -258,7 +277,7 @@ export interface ChatMessage {
 /** 리액션 이모지. 집계하지 않고 보낸 사람도 싣지 않는다 (4-4) */
 export interface Reaction {
   turn: number;
-  /** 이모지 종류. 5개 내외 [제안], 목록은 명세에 없다 */
+  /** content/emojis.json의 id 5개 중 하나 (clap, laugh, heart, tree, fire). 목록 밖은 'invalid_input' (D-13) */
   emoji: string;
 }
 
@@ -272,14 +291,18 @@ export interface TmiCard {
 
 // ─── 요청 페이로드 ───────────────────────────────────────────────────────
 
-/** 입장. sessionToken이 있으면 같은 참가자로 재접속한다 */
+/**
+ * 입장. sessionToken이 있으면 같은 참가자로 재접속한다 (재접속 토큰은 회차 동안 메모리에만, D-25)
+ * operatorKey가 서버 환경 변수 OPERATOR_KEY와 같으면 운영자가 된다 (D-14).
+ * 틀린 키는 일반 참가자로 입장시키지 않고 'not_allowed'로 거부한다. 키는 응답·로그·스냅샷에 싣지 않는다.
+ */
 export type JoinRequest =
-  | { mode: 'live'; roomCode: string; sessionToken?: string }
+  | { mode: 'live'; roomCode: string; sessionToken?: string; operatorKey?: string }
   | { mode: 'solo'; sessionToken?: string };
 
 /** 운영자 명령 (4-10). 운영자가 아니면 'not_allowed' */
 export type HostCommand =
-  /** 방 열기: 새 회차를 lobby로 준비한다. 이전 회차의 공감, 카드, 대기열은 넘기지 않는다 (3절) */
+  /** 방 열기: 새 회차를 lobby로 준비한다. 이전 회차의 공감, 카드, 대기열은 넘기지 않는다 (3절). 서버 시작 직후 방은 이미 lobby다 (D-16) */
   | { type: 'open_room' }
   /** 회차 시작: lobby에서 첫 호명으로 */
   | { type: 'start_round' }
@@ -322,7 +345,7 @@ export interface ClientToServerEvents {
   'reaction:send': (req: TurnPayload & { emoji: string }, ack: AckFn) => void;
   /** 앵콜 요청. 관객만 (4-5) */
   'encore:request': (req: TurnPayload, ack: AckFn) => void;
-  /** 앵콜 거절. 발표자 본인만 [제안] (4-5) */
+  /** 앵콜 거절. 발표자 본인만. 이미 추가된 시간을 회수한다 (4-5, D-19) */
   'encore:decline': (req: TurnPayload, ack: AckFn) => void;
   /** 잠깐만요. 발표자 제외, 발표 중에만, 익명 (4-6) */
   'stop:request': (req: TurnPayload, ack: AckFn) => void;
@@ -348,4 +371,6 @@ export interface ServerToClientEvents {
   'reaction:show': (reaction: Reaction) => void;
   /** 선물 박스 카드. 공감왕에게만 보낸다. 본인이 쓴 카드는 빠진다 (4-7) */
   'reward:cards': (payload: { cards: TmiCard[] }) => void;
+  /** 음성 송출 접속 정보. 본인에게만 (D-18) */
+  'voice:token': (payload: VoiceToken) => void;
 }
