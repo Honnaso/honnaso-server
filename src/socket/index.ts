@@ -72,16 +72,11 @@ export function registerSocket(io: TypedServer, rooms: RoomRegistry, config: Con
       ack(res);
     });
 
-    onTurn(socket, 'call:accept', (room, id, turn) => room.acceptCall(id, turn));
-    onTurn(socket, 'call:pass', (room, id, turn) => room.passCall(id, turn));
     onTurn(socket, 'topic:redraw', (room, id, turn) => room.redrawTopic(id, turn));
     onTurn(socket, 'speech:start', (room, id, turn) => room.startSpeech(id, turn));
     onTurn(socket, 'speech:end', (room, id, turn) => room.endSpeech(id, turn));
     onTurn(socket, 'empathy:send', (room, id, turn) => room.sendEmpathy(id, turn));
 
-    socket.on('queue:apply', (_req, ackRaw) => {
-      withSession(socket, ackRaw, (room, id) => room.apply(id));
-    });
 
     socket.on('chat:send', (req, ackRaw) => {
       if (!isTextPayload(req)) return safeAck(ackRaw)(reject('invalid_input'));
@@ -120,7 +115,7 @@ export function withSession<T>(
   ack(fn(session.room, session.participantId));
 }
 
-type TurnEvent = 'call:accept' | 'call:pass' | 'topic:redraw' | 'speech:start' | 'speech:end' | 'empathy:send';
+type TurnEvent = 'topic:redraw' | 'speech:start' | 'speech:end' | 'empathy:send';
 
 /** turn만 싣는 발언 관련 요청 */
 function onTurn(socket: TypedSocket, event: TurnEvent, fn: (room: Room, id: ParticipantId, turn: number) => Ack): void {

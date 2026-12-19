@@ -90,10 +90,8 @@ describe('#9 산타 멘트', () => {
     if (!h.ok || !a.ok) throw new Error();
     const id = a.data.participantId;
     const nickname = room.member(id)!.nickname;
-    room.apply(id);
     room.hostCommand(h.data.participantId, { type: 'start_round' });
     expect(room.recentLines).toContain(`${nickname} 씨, 나오세요.`);
-    room.acceptCall(id, 1);
     expect(room.recentLines.at(-1)).toBe(`${nickname} 씨의 주제는 '${room.stage!.topic!.text}'입니다. 마이크 켜 드릴게요.`);
     room.startSpeech(id, 1);
     room.endSpeech(id, 1);

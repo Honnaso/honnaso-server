@@ -5,7 +5,7 @@ import { makeRoom } from './helpers.js';
 beforeEach(() => vi.useFakeTimers());
 afterEach(() => vi.useRealTimers());
 
-/** 운영자 + n명. 모두 신청한 상태 */
+/** 운영자 + n명. 회차를 시작하면 모두 자동으로 대기열에 들어간다 */
 function setup(n: number, opts: { bots?: number } = {}) {
   const room = makeRoom({ settings: { maxParticipants: 6 } });
   const h = room.join({ connectionId: 'host', isHost: true });
@@ -22,16 +22,18 @@ function setup(n: number, opts: { bots?: number } = {}) {
 /** 지금 호명된 사람이 발표를 시작하게 한다 */
 function startCurrent(room: Room): string {
   const s = room.stage!.speakerId;
-  room.acceptCall(s, room.turn);
   room.startSpeech(s, room.turn);
   return s;
 }
 
-/** 순서대로 발표시키고, votes[i]는 i번째 발표자에게 공감을 보낼 사람 목록 */
+/** 전원 자동 호명(D-27). speakers만 발표하고 나머지는 30초 기한을 넘긴다. votes(s)는 s에게 공감을 보낼 사람 */
 function runShow(room: Room, host: string, speakers: string[], votes: (s: string) => string[]) {
-  speakers.forEach((id) => room.apply(id));
   room.hostCommand(host, { type: 'start_round' });
-  for (let i = 0; i < speakers.length; i++) {
+  while (room.phase === 'calling') {
+    if (!speakers.includes(room.stage!.speakerId)) {
+      vi.advanceTimersByTime(30_000);
+      continue;
+    }
     const s = startCurrent(room);
     for (const v of votes(s)) room.sendEmpathy(v, room.turn);
     room.endSpeech(s, room.turn);
@@ -43,18 +45,16 @@ function runShow(room: Room, host: string, speakers: string[], votes: (s: string
 describe('#6 공감 집계', () => {
   it('발표자당 한 번만 받고 중복은 거부된다', () => {
     const { room, host, ids } = setup(2);
-    room.apply(ids[0]!);
     room.hostCommand(host, { type: 'start_round' });
     const s = startCurrent(room);
-    expect(room.sendEmpathy(ids[1]!, room.turn)).toEqual({ ok: true, data: null });
-    expect(room.sendEmpathy(ids[1]!, room.turn)).toEqual({ ok: false, error: 'duplicate' });
+    const v = ids.find((id) => id !== s)!;
+    expect(room.sendEmpathy(v, room.turn)).toEqual({ ok: true, data: null });
+    expect(room.sendEmpathy(v, room.turn)).toEqual({ ok: false, error: 'duplicate' });
     expect(room.sendEmpathy(s, room.turn)).toEqual({ ok: false, error: 'not_allowed' });
   });
 
   it('공감 구간(발표 종료 후 10초) 안에는 받고, 마감 후에는 거부된다', () => {
     const { room, host, ids } = setup(3);
-    room.apply(ids[0]!);
-    room.apply(ids[1]!);
     room.hostCommand(host, { type: 'start_round' });
     const s = startCurrent(room);
     const turn = room.turn;
@@ -69,12 +69,12 @@ describe('#6 공감 집계', () => {
 
   it('재접속해도 누른 상태가 유지된다', () => {
     const { room, host, ids } = setup(2);
-    room.apply(ids[0]!);
     room.hostCommand(host, { type: 'start_round' });
     const s = startCurrent(room);
-    const token = room.selfState(ids[1]!)!.sessionToken;
-    room.sendEmpathy(ids[1]!, room.turn);
-    room.disconnect(ids[1]!, 'c1');
+    const v = ids.find((id) => id !== s)!;
+    const token = room.selfState(v)!.sessionToken;
+    room.sendEmpathy(v, room.turn);
+    room.disconnect(v, room.member(v)!.connectionId!);
     const back = room.join({ connectionId: 'new', sessionToken: token });
     expect(back.ok && back.data.empathyGivenTo).toEqual([s]);
   });

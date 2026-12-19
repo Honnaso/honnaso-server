@@ -23,16 +23,14 @@ describe('#5 주제 풀과 랜덤 뽑기', () => {
     expect(drawTopic(content.topics, used, Math.random)).not.toBeNull();
   });
 
-  it('호명을 수락하면 주제를 뽑아 발표가 끝날 때까지 유지하고, 다시 뽑기는 1회만', () => {
+  it('호명되면 주제를 뽑아 발표가 끝날 때까지 유지하고, 다시 뽑기는 1회만', () => {
     const rooms = new RoomRegistry({ content, roomCode: 'XMAS', random: sequenceRandom([0]) });
     const room = rooms.live;
     const h = room.join({ connectionId: 'h', isHost: true });
     const a = room.join({ connectionId: 'a' });
     if (!h.ok || !a.ok) throw new Error();
     const id = a.data.participantId;
-    room.apply(id);
     room.hostCommand(h.data.participantId, { type: 'start_round' });
-    room.acceptCall(id, 1);
 
     const first = room.stage!.topic!;
     expect(content.topics).toContainEqual(first);
@@ -54,13 +52,11 @@ describe('#5 주제 풀과 랜덤 뽑기', () => {
     if (!h.ok) throw new Error();
     for (let i = 0; i < 4; i++) {
       const r = room.join({ connectionId: `c${i}` });
-      if (r.ok) room.apply(r.data.participantId);
     }
     room.hostCommand(h.data.participantId, { type: 'start_round' });
     const seen: string[] = [];
     for (let i = 0; i < 4; i++) {
       const s = room.stage!.speakerId;
-      room.acceptCall(s, room.turn);
       seen.push(room.stage!.topic!.id);
       room.startSpeech(s, room.turn);
       room.endSpeech(s, room.turn);

@@ -38,10 +38,8 @@ import { pick, pickCharacter, pickNickname, type Random } from './identity.js';
 export interface RoomSettings {
   /** 4-1 최대 접속 인원 */
   maxParticipants: number;
-  /** 4-1 대기열 최대 인원 */
-  maxQueue: number;
-  /** 호명 무응답 대기 (D-09) */
-  callTimeoutMs: number;
+  /** 호명 후 발표 시작 기한. 지나면 다음 사람 (D-09, D-27) */
+  startTimeoutMs: number;
   /** 발표 종료 후 공감 구간 (4-3, D-12) */
   empathyWindowMs: number;
   /** 발표 시간. 최대 5분, 체험·시연에서 줄여 쓴다 (4-2) */
@@ -58,8 +56,7 @@ export interface RoomSettings {
 
 export const DEFAULT_ROOM_SETTINGS: RoomSettings = {
   maxParticipants: LIMITS.maxParticipants,
-  maxQueue: LIMITS.maxQueue,
-  callTimeoutMs: 15_000,
+  startTimeoutMs: 30_000,
   empathyWindowMs: 10_000,
   speechMs: 5 * 60_000,
   warningBeforeEndMs: 60_000,
@@ -171,18 +168,18 @@ function newRound(): Round {
   };
 }
 
-function emptyStage(speakerId: ParticipantId, respondBy: number): Stage {
+function newStage(speakerId: ParticipantId, topic: TopicCard | null, startBy: number): Stage {
   return {
     speakerId,
-    accepted: false,
-    topic: null,
+    topic,
     topicRedrawn: false,
-    respondBy,
+    startBy,
     startedAt: null,
     endsAt: null,
     encoreCount: 0,
     encoreDeclined: false,
     empathyClosesAt: null,
+    exampleScript: null,
   };
 }
 
@@ -360,6 +357,7 @@ export class Room {
     m.connectionId = null;
     const stage = this.#round.stage;
     if (stage?.speakerId === id) {
+      // 호명된 사람이 끊기면 기다리지 않고 다음 사람으로 (D-25)
       if (this.#round.phase === 'calling') {
         this.say('speaker_pass');
         return this.#advance();
@@ -377,22 +375,18 @@ export class Room {
   // ─── 회차 흐름 (#2) ─────────────────────────────────────────────────
   // lobby → calling → speaking → empathy → (다음 calling | finale) → ended
 
-  /** 발표 신청. 대기열은 최대 5명, 이미 발표한 사람은 다시 신청할 수 없다 */
-  apply(id: ParticipantId): Ack {
-    const r = this.#round;
-    if (!this.#members.has(id)) return fail('not_joined');
-    if (r.phase === 'finale' || r.phase === 'ended' || r.closed) return fail('wrong_phase');
-    if (r.queue.includes(id) || r.spoken.has(id) || r.stage?.speakerId === id) return fail('duplicate');
-    if (r.queue.length >= this.settings.maxQueue) return fail('queue_full');
-    r.queue.push(id);
-    this.changed();
-    return okNull;
-  }
-
-  /** 회차 시작: lobby에서 첫 호명으로 (D-01). 권한 확인은 hostCommand가 한다 */
+  /**
+   * 회차 시작 (D-01, D-27): 지금 접속한 참가자 전원(운영자 제외)을 대기열에 넣고 첫 호명으로.
+   * 이후 입장한 사람은 이번 회차 관객이다. 권한 확인은 hostCommand가 한다.
+   */
   startRound(): Ack {
-    if (this.#round.phase !== 'lobby') return fail('wrong_phase');
-    if (this.#candidates().length === 0) return fail('wrong_phase');
+    const r = this.#round;
+    if (r.phase !== 'lobby') return fail('wrong_phase');
+    const lineup = this.members()
+      .filter((m) => !m.isHost && m.connectionId !== null)
+      .map((m) => m.id);
+    if (lineup.length === 0) return fail('wrong_phase');
+    r.queue = lineup;
     this.#callNext();
     return okNull;
   }
@@ -427,28 +421,11 @@ export class Room {
     return okNull;
   }
 
-  /** 호명 수락. 주제를 뽑고 발표자가 시작을 누를 때까지 기다린다 */
-  acceptCall(id: ParticipantId, turn: number): Ack {
-    const check = this.#checkCalled(id, turn);
-    if (check) return check;
-    const stage = this.#round.stage!;
-    if (stage.accepted) return fail('duplicate');
-    this.#clearTimer();
-    stage.accepted = true;
-    stage.respondBy = null;
-    stage.topic = this.#drawTopic(this.#round.usedTopicIds);
-    if (stage.topic) this.#round.usedTopicIds.add(stage.topic.id);
-    this.#sayTopic();
-    this.changed();
-    return okNull;
-  }
-
-  /** 주제 다시 뽑기. 수락 후 발표 시작 전에 한 번 (4-8, D-12) */
+  /** 주제 다시 뽑기. 호명 후 발표 시작 전에 한 번 (4-8, D-12) */
   redrawTopic(id: ParticipantId, turn: number): Ack {
     const check = this.#checkCalled(id, turn);
     if (check) return check;
     const stage = this.#round.stage!;
-    if (!stage.accepted) return fail('wrong_phase');
     if (stage.topicRedrawn) return fail('duplicate');
     const next = this.#drawTopic(this.#round.usedTopicIds);
     if (next) {
@@ -458,16 +435,6 @@ export class Room {
     stage.topicRedrawn = true;
     this.#sayTopic();
     this.changed();
-    return okNull;
-  }
-
-  /** 호명 패스. 다음 사람으로 넘어간다 */
-  passCall(id: ParticipantId, turn: number): Ack {
-    const check = this.#checkCalled(id, turn);
-    if (check) return check;
-    if (this.#round.stage!.accepted) return fail('wrong_phase');
-    this.say('speaker_pass');
-    this.#advance();
     return okNull;
   }
 
@@ -494,13 +461,17 @@ export class Room {
     }
   }
 
-  /** 발표 시작. 호명을 수락한 발표자 본인만 */
+  /**
+   * 발표 시작. 호명된 본인이 현재 turn으로, 30초 기한 안에 직접 누른 것만 (D-09, D-27).
+   * 산타가 말하는 중이면 거부한다. 시작하면 기한 타이머를 풀고 발표 타이머를 건다.
+   */
   startSpeech(id: ParticipantId, turn: number): Ack {
     const check = this.#checkCalled(id, turn);
     if (check) return check;
     const stage = this.#round.stage!;
-    if (!stage.accepted) return fail('wrong_phase');
     if (this.#voiceFloor === 'santa') return fail('wrong_phase');
+    this.#clearTimer();
+    stage.startBy = null;
     stage.startedAt = Date.now();
     stage.endsAt = stage.startedAt + this.settings.speechMs;
     this.#round.phase = 'speaking';
@@ -836,28 +807,34 @@ export class Room {
     this.#callNext();
   }
 
-  /** 접속 중인 신청자 */
-  #candidates(): ParticipantId[] {
-    return this.#round.queue.filter((id) => this.#members.get(id)?.connectionId != null);
-  }
-
-  /** 신청자 중 랜덤으로 호명한다 (D-01). 없으면 마무리로 */
+  /**
+   * 남은 대기열에서 랜덤으로 한 명을 호명한다 (D-01, D-27). 뽑힌 사람이 끊겨 있으면 건너뛴다 (D-25).
+   * 호명과 함께 주제를 공개하고 30초 시작 기한을 건다. 남은 사람이 없으면 마무리로.
+   */
   #callNext(): void {
-    const candidates = this.#candidates();
-    if (candidates.length === 0) return this.#enterFinale();
-    const speakerId = pick(candidates, this.random);
     const r = this.#round;
-    r.queue = r.queue.filter((id) => id !== speakerId);
+    let speakerId: ParticipantId | undefined;
+    while (r.queue.length > 0) {
+      const id = pick(r.queue, this.random);
+      r.queue = r.queue.filter((q) => q !== id);
+      if (this.#members.get(id)?.connectionId != null) {
+        speakerId = id;
+        break;
+      }
+    }
+    if (!speakerId) return this.#enterFinale();
     this.#turn += 1;
     r.phase = 'calling';
-    r.stage = emptyStage(speakerId, Date.now() + this.settings.callTimeoutMs);
+    const topic = this.#drawTopic(r.usedTopicIds);
+    if (topic) r.usedTopicIds.add(topic.id);
+    r.stage = newStage(speakerId, topic, Date.now() + this.settings.startTimeoutMs);
     if (r.called) this.say('next_call');
     r.called = true;
     this.say('call_speaker', { nickname: this.#members.get(speakerId)?.nickname ?? '' });
+    this.#sayTopic();
     const turn = this.#turn;
-    this.#setTimer(this.settings.callTimeoutMs, () => {
-      const stage = this.#round.stage;
-      if (this.#turn === turn && this.#round.phase === 'calling' && stage && !stage.accepted) {
+    this.#setTimer(this.settings.startTimeoutMs, () => {
+      if (this.#turn === turn && this.#round.phase === 'calling') {
         this.say('silence');
         this.#advance();
       }

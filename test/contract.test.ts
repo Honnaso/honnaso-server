@@ -71,7 +71,7 @@ describe('Socket.IO 타입 연결', () => {
 
     const voice: VoiceToken = { url: 'wss://livekit.example', token: 't', canPublish: true, turn: 3 };
     io.on('connection', (socket) => {
-      socket.on('call:accept', ({ turn }, ack) => {
+      socket.on('speech:start', ({ turn }, ack) => {
         if (turn !== 3) return ack({ ok: false, error: 'stale_turn' });
         ack({ ok: true, data: null });
         socket.emit('room:state', snapshot);
@@ -90,9 +90,18 @@ describe('Socket.IO 타입 연결', () => {
 
     const received = new Promise<PublicState>((resolve) => client.once('room:state', resolve));
     const token = new Promise<VoiceToken>((resolve) => client.once('voice:token', resolve));
-    expect(await client.emitWithAck('call:accept', { turn: 2 })).toEqual({ ok: false, error: 'stale_turn' });
-    expect(await client.emitWithAck('call:accept', { turn: 3 })).toEqual({ ok: true, data: null });
+    expect(await client.emitWithAck('speech:start', { turn: 2 })).toEqual({ ok: false, error: 'stale_turn' });
+    expect(await client.emitWithAck('speech:start', { turn: 3 })).toEqual({ ok: true, data: null });
     expect(await received).toEqual(snapshot);
     expect(await token).toEqual(voice);
+  });
+});
+
+describe('D-27 계약 변경', () => {
+  it('신청·수락·패스 이벤트와 수락 상태가 계약에 없다', () => {
+    expectTypeOf<Extract<keyof ClientToServerEvents, 'queue:apply' | 'call:accept' | 'call:pass'>>().toEqualTypeOf<never>();
+    expectTypeOf<Extract<keyof Stage, 'accepted' | 'respondBy'>>().toEqualTypeOf<never>();
+    expectTypeOf<Stage['startBy']>().toEqualTypeOf<number | null>();
+    expectTypeOf<Stage['exampleScript']>().toEqualTypeOf<string | null>();
   });
 });

@@ -23,20 +23,5 @@
     "id": "sock",
     "name": "양말",
     "emoji": "🧦"
-  },
-  {
-    "id": "penguin",
-    "name": "펭귄",
-    "emoji": "🐧"
-  },
-  {
-    "id": "bell",
-    "name": "방울",
-    "emoji": "🔔"
-  },
-  {
-    "id": "star",
-    "name": "별",
-    "emoji": "⭐"
   }
 ]

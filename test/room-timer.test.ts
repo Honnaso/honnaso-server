@@ -11,11 +11,8 @@ function speaking(settings: Partial<RoomSettings> = {}) {
   const h = room.join({ connectionId: 'host', isHost: true });
   if (!h.ok) throw new Error();
   const [a, b] = joinMany(room, 2);
-  room.apply(a!);
-  room.apply(b!);
   room.hostCommand(h.data.participantId, { type: 'start_round' });
   const speaker = room.stage!.speakerId;
-  room.acceptCall(speaker, 1);
   room.startSpeech(speaker, 1);
   return { room, speaker };
 }
@@ -67,7 +64,6 @@ describe('#4 발표 타이머', () => {
     room.endSpeech(speaker, 1);
     vi.advanceTimersByTime(10_000);
     const next = room.stage!.speakerId;
-    room.acceptCall(next, 2);
     room.startSpeech(next, 2);
     vi.advanceTimersByTime(5 * 60_000 - 20_000);
     expect(room.phase).toBe('speaking');

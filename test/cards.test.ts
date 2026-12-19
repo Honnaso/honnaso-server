@@ -22,13 +22,15 @@ function setup(n: number) {
   return { room, rec, host: h.data.participantId, ids };
 }
 
-/** speakers가 차례로 발표하고 votes(speaker)가 공감을 보낸다 */
+/** 전원 자동 호명(D-27). speakers만 발표하고 나머지는 30초 기한을 넘긴다. votes(speaker)가 공감을 보낸다 */
 function runShow(room: Room, host: string, speakers: string[], votes: (s: string) => string[]) {
-  speakers.forEach((id) => room.apply(id));
   room.hostCommand(host, { type: 'start_round' });
-  for (let i = 0; i < speakers.length; i++) {
+  while (room.phase === 'calling') {
     const s = room.stage!.speakerId;
-    room.acceptCall(s, room.turn);
+    if (!speakers.includes(s)) {
+      vi.advanceTimersByTime(30_000);
+      continue;
+    }
     room.startSpeech(s, room.turn);
     for (const v of votes(s)) room.sendEmpathy(v, room.turn);
     room.endSpeech(s, room.turn);

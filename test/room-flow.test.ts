@@ -13,124 +13,150 @@ function host(room: Room): string {
   return res.data.participantId;
 }
 
-describe('#2 대기열', () => {
-  it('대기열은 최대 5명이고 중복 신청은 거부된다', () => {
-    const room = makeRoom({ settings: { maxParticipants: 6 } });
-    const ids = joinMany(room, 6);
-    for (const id of ids.slice(0, 5)) expect(room.apply(id).ok).toBe(true);
-    expect(room.apply(ids[5]!)).toEqual({ ok: false, error: 'queue_full' });
-    expect(room.apply(ids[0]!)).toEqual({ ok: false, error: 'duplicate' });
-    expect(room.snapshot().queue).toEqual(ids.slice(0, 5));
+describe('#21 회차 시작과 자동 대기열 (D-01, D-27)', () => {
+  it('회차 시작 때 접속자 전원(운영자 제외)이 신청 없이 대기열에 들어간다', () => {
+    const room = makeRoom();
+    const h = host(room);
+    const ids = joinMany(room, 3);
+    expect(room.snapshot().queue).toEqual([]);
+    expect(room.hostCommand(h, { type: 'start_round' }).ok).toBe(true);
+    const s = room.snapshot();
+    expect([s.stage!.speakerId, ...s.queue].sort()).toEqual([...ids].sort());
+    expect(s.queue).not.toContain(h);
   });
 
-  it('신청자가 없으면 회차를 시작할 수 없다', () => {
+  it('참가자가 아무도 없으면 시작할 수 없다', () => {
     const room = makeRoom();
     const h = host(room);
     expect(room.hostCommand(h, { type: 'start_round' })).toEqual({ ok: false, error: 'wrong_phase' });
   });
 
-  it('운영자가 아니면 회차를 시작할 수 없다 (D-01)', () => {
+  it('운영자가 아니면 회차를 시작할 수 없다', () => {
     const room = makeRoom();
     const [a] = joinMany(room, 1);
-    room.apply(a!);
     expect(room.hostCommand(a!, { type: 'start_round' })).toEqual({ ok: false, error: 'not_allowed' });
+  });
+
+  it('회차 시작 후 들어온 사람은 관객이고, 재접속해도 순번이 늘지 않는다', () => {
+    const room = makeRoom();
+    const h = host(room);
+    const [a, b] = joinMany(room, 2);
+    room.hostCommand(h, { type: 'start_round' });
+    const late = room.join({ connectionId: 'late' });
+    if (!late.ok) throw new Error();
+    expect(room.snapshot().queue).not.toContain(late.data.participantId);
+
+    const waiting = room.snapshot().queue[0]!;
+    const token = room.member(waiting)!.sessionToken;
+    room.disconnect(waiting, room.member(waiting)!.connectionId!);
+    room.join({ connectionId: 'again', sessionToken: token });
+    expect(room.snapshot().queue).toEqual([waiting]);
+    expect([room.stage!.speakerId, waiting].sort()).toEqual([a, b].sort());
+  });
+
+  it('한 명씩 중복 없이 모두 한 번씩 호명하고, 남은 사람이 없으면 마무리로 간다', () => {
+    const room = makeRoom();
+    const h = host(room);
+    const ids = joinMany(room, 4);
+    room.hostCommand(h, { type: 'start_round' });
+    const called: string[] = [];
+    while (room.phase === 'calling') {
+      const s = room.stage!.speakerId;
+      called.push(s);
+      room.startSpeech(s, room.turn);
+      room.endSpeech(s, room.turn);
+      vi.advanceTimersByTime(10_000);
+    }
+    expect(called.sort()).toEqual([...ids].sort());
+    expect(room.phase).toBe('finale');
   });
 });
 
-describe('#2 호명', () => {
-  it('호명 대상은 서버가 신청자 중 랜덤으로 정한다', () => {
-    const room = makeRoom({ random: sequenceRandom([0.99]) });
+describe('#21 호명과 30초 시작 기한 (D-07, D-09)', () => {
+  it('호명 대상은 서버가 랜덤으로 정하고, 호명과 함께 주제와 시작 기한을 공개한다', () => {
+    const topic: TopicCard = content.topics[0]!;
+    const drawTopic = vi.fn(() => topic);
+    const room = new Room({ id: 't', mode: 'live', roomCode: 'XMAS', content, drawTopic, random: sequenceRandom([0.99]) });
     const h = host(room);
     const ids = joinMany(room, 3);
-    ids.forEach((id) => room.apply(id));
     room.hostCommand(h, { type: 'start_round' });
 
     const s = room.snapshot();
     expect(s.phase).toBe('calling');
     expect(s.turn).toBe(1);
-    expect(s.stage?.speakerId).toBe(ids[2]);
+    expect(s.stage).toMatchObject({ speakerId: ids[2], topic, startBy: Date.now() + 30_000, startedAt: null });
+    expect(drawTopic).toHaveBeenCalledOnce();
     expect(s.queue).toEqual(ids.slice(0, 2));
-    expect(s.stage?.respondBy).toBe(Date.now() + 15_000);
+    expect(s.voiceFloor).not.toBe('speaker');
   });
 
-  it('패스하면 다음 사람을 호명하고 turn이 늘어난다', () => {
+  it('30초 안에 시작하지 않으면 다음 사람으로 넘어간다', () => {
     const room = makeRoom();
     const h = host(room);
-    const [a, b] = joinMany(room, 2);
-    room.apply(a!);
-    room.apply(b!);
+    joinMany(room, 2);
     room.hostCommand(h, { type: 'start_round' });
     const first = room.stage!.speakerId;
 
-    expect(room.passCall(first, 1).ok).toBe(true);
-    expect(room.turn).toBe(2);
-    expect(room.stage?.speakerId).toBe(first === a ? b : a);
-  });
-
-  it('15초 동안 응답이 없으면 다음 사람으로 넘어간다 (D-09)', () => {
-    const room = makeRoom();
-    const h = host(room);
-    const [a, b] = joinMany(room, 2);
-    room.apply(a!);
-    room.apply(b!);
-    room.hostCommand(h, { type: 'start_round' });
-    const first = room.stage!.speakerId;
-
-    vi.advanceTimersByTime(14_999);
+    vi.advanceTimersByTime(29_999);
     expect(room.turn).toBe(1);
     vi.advanceTimersByTime(1);
     expect(room.turn).toBe(2);
     expect(room.stage?.speakerId).not.toBe(first);
+    expect(room.startSpeech(first, 1)).toEqual({ ok: false, error: 'stale_turn' });
   });
 
-  it('수락하면 주제 카드 뽑기를 요청하고 발표 시작을 기다린다', () => {
-    const topic: TopicCard = content.topics[0]!;
-    const drawTopic = vi.fn(() => topic);
-    const room = new Room({ id: 't', mode: 'live', roomCode: 'XMAS', content, drawTopic });
-    const h = host(room);
-    const [a] = joinMany(room, 1);
-    room.apply(a!);
-    room.hostCommand(h, { type: 'start_round' });
-
-    expect(room.acceptCall(a!, 1).ok).toBe(true);
-    expect(drawTopic).toHaveBeenCalledOnce();
-    expect(room.snapshot()).toMatchObject({
-      phase: 'calling',
-      stage: { speakerId: a, accepted: true, topic, respondBy: null },
-    });
-
-    vi.advanceTimersByTime(60_000);
-    expect(room.phase).toBe('calling');
-    expect(room.startSpeech(a!, 1).ok).toBe(true);
-    expect(room.snapshot()).toMatchObject({ phase: 'speaking', voiceFloor: 'speaker' });
-  });
-
-  it('늦게 도착한 이전 turn의 요청은 stale_turn으로 버린다', () => {
-    const room = makeRoom();
+  it('호명된 본인만 현재 turn으로 시작할 수 있고, 시작하면 기한 타이머 대신 발표 타이머가 돈다', () => {
+    const room = makeRoom({ settings: { speechMs: 60_000 } });
     const h = host(room);
     const [a, b] = joinMany(room, 2);
-    room.apply(a!);
-    room.apply(b!);
     room.hostCommand(h, { type: 'start_round' });
-    const first = room.stage!.speakerId;
-    room.passCall(first, 1);
-    const second = room.stage!.speakerId;
+    const s = room.stage!.speakerId;
+    const other = s === a ? b! : a!;
 
-    expect(room.acceptCall(first, 1)).toEqual({ ok: false, error: 'stale_turn' });
-    expect(room.passCall(second, 1)).toEqual({ ok: false, error: 'stale_turn' });
-    expect(room.acceptCall(first, 2)).toEqual({ ok: false, error: 'not_allowed' });
-    expect(room.stage?.speakerId).toBe(second);
+    expect(room.startSpeech(other, 1)).toEqual({ ok: false, error: 'not_allowed' });
+    expect(room.startSpeech(s, 0)).toEqual({ ok: false, error: 'stale_turn' });
+    vi.advanceTimersByTime(20_000);
+    expect(room.startSpeech(s, 1).ok).toBe(true);
+    expect(room.snapshot()).toMatchObject({ phase: 'speaking', voiceFloor: 'speaker', stage: { startBy: null } });
+
+    vi.advanceTimersByTime(30_000);
+    expect(room.phase).toBe('speaking');
+    vi.advanceTimersByTime(30_000);
+    expect(room.phase).toBe('empathy');
   });
 
-  it('호명된 사람이 끊기면 다음 사람으로 넘어간다', () => {
+  it('차례가 왔을 때 끊겨 있으면 건너뛰고, 호명 중 끊기면 바로 다음 사람으로', () => {
     const room = makeRoom();
     const h = host(room);
-    joinMany(room, 2).forEach((id) => room.apply(id));
+    const [a, b, c] = joinMany(room, 3);
+    room.disconnect(c!, 'c2');
     room.hostCommand(h, { type: 'start_round' });
+    expect([room.stage!.speakerId, ...room.snapshot().queue].sort()).toEqual([a, b].sort());
+
     const first = room.stage!.speakerId;
     room.disconnect(first, room.member(first)!.connectionId!);
     expect(room.turn).toBe(2);
-    expect(room.stage?.speakerId).not.toBe(first);
+    expect(room.stage?.speakerId).toBe(first === a ? b : a);
+
+    const second = room.stage!.speakerId;
+    const token = room.member(first)!.sessionToken;
+    room.join({ connectionId: 'back', sessionToken: token });
+    room.disconnect(second, room.member(second)!.connectionId!);
+    expect(room.phase).toBe('finale');
+  });
+
+  it('대기열에 있던 사람이 끊긴 채 차례가 오면 건너뛴다', () => {
+    const room = makeRoom({ random: sequenceRandom([0]) });
+    const h = host(room);
+    const [a, b, c] = joinMany(room, 3);
+    room.hostCommand(h, { type: 'start_round' });
+    expect(room.stage!.speakerId).toBe(a);
+    room.disconnect(b!, 'c1');
+    room.startSpeech(a!, 1);
+    room.endSpeech(a!, 1);
+    vi.advanceTimersByTime(10_000);
+    expect(room.turn).toBe(2);
+    expect(room.stage!.speakerId).toBe(c);
   });
 });
 
@@ -138,16 +164,13 @@ describe('#2 회차 상태 머신', () => {
   it('대기 → 호명 → 발표 → 공감 구간 → 다음 호명 → … → 마무리 → 종료', () => {
     const room = makeRoom();
     const h = host(room);
-    const [a, b] = joinMany(room, 2);
-    room.apply(a!);
-    room.apply(b!);
+    joinMany(room, 2);
     const phases: string[] = [room.phase];
 
     room.hostCommand(h, { type: 'start_round' });
     for (let i = 0; i < 2; i++) {
       const speaker = room.stage!.speakerId;
       phases.push(room.phase);
-      room.acceptCall(speaker, room.turn);
       room.startSpeech(speaker, room.turn);
       phases.push(room.phase);
       room.endSpeech(speaker, room.turn);
@@ -173,29 +196,12 @@ describe('#2 회차 상태 머신', () => {
     expect(room.snapshot().result).toEqual({ winners: [], cardCount: 1 });
   });
 
-  it('발표를 마친 사람은 같은 회차에 다시 신청할 수 없다', () => {
-    const room = makeRoom();
-    const h = host(room);
-    const [a, b] = joinMany(room, 2);
-    room.apply(a!);
-    room.apply(b!);
-    room.hostCommand(h, { type: 'start_round' });
-    const s = room.stage!.speakerId;
-    room.acceptCall(s, 1);
-    room.startSpeech(s, 1);
-    room.endSpeech(s, 1);
-    expect(room.apply(s)).toEqual({ ok: false, error: 'duplicate' });
-  });
-
   it('새 회차에는 이전 회차의 대기열과 발표 기록이 넘어오지 않는다', () => {
     const room = makeRoom();
     const h = host(room);
     const [a, b, c] = joinMany(room, 3);
-    room.apply(a!);
-    room.apply(b!);
     room.hostCommand(h, { type: 'start_round' });
     const s = room.stage!.speakerId;
-    room.acceptCall(s, 1);
     room.startSpeech(s, 1);
     room.endSpeech(s, 1);
     room.disconnect(c!, 'c2');
@@ -205,6 +211,7 @@ describe('#2 회차 상태 머신', () => {
     expect(state).toMatchObject({ phase: 'lobby', queue: [], stage: null, result: null, voiceFloor: null });
     expect(state.turn).toBe(1);
     expect(state.participants.map((p) => p.id)).not.toContain(c);
-    expect(room.apply(s).ok).toBe(true);
+    room.hostCommand(h, { type: 'start_round' });
+    expect([room.stage!.speakerId, ...room.snapshot().queue].sort()).toEqual([a, b].sort());
   });
 });

@@ -27,8 +27,6 @@ export type Timestamp = number;
 export const LIMITS = {
   /** 4-1 방 최대 접속 인원 [확정] */
   maxParticipants: 5,
-  /** 4-1 신청 대기열 최대 인원 */
-  maxQueue: 5,
   /** 4-7 TMI 카드 글자 수 [제안] */
   cardMaxLength: 80,
   /** 7 입력 길이 제한, 채팅에 적용 [제안] */
@@ -53,8 +51,6 @@ export type ErrorCode =
   | 'not_allowed'
   /** 이미 한 요청. 발표자당 공감 두 번, 다시 뽑기 두 번 등 */
   | 'duplicate'
-  /** 신청 대기열 5명 초과 (4-1) */
-  | 'queue_full'
   /** 길이 초과나 형식 오류 */
   | 'invalid_input'
   /** 연락처·실명 등 개인 식별 정보 필터에 걸림 (4-7) */
@@ -80,9 +76,9 @@ export type RoomMode = 'live' | 'solo';
  * "잠깐만요"가 성립하면 empathy 없이 다음 calling 또는 finale로 간다.
  */
 export type Phase =
-  /** 대기: 카드 작성, 발표 신청 */
+  /** 대기: 카드 작성, 변조 미리 듣기 */
   | 'lobby'
-  /** 호명: 수락·패스 대기. 수락하면 주제 공개 후 발표자가 시작을 누를 때까지 */
+  /** 호명: 주제를 바로 공개하고 발표자가 30초 안에 시작을 누를 때까지 (D-07, D-09) */
   | 'calling'
   /** 발표: 발표자의 변조 음성 송출 중 */
   | 'speaking'
@@ -100,7 +96,7 @@ export interface PublicParticipant {
   id: ParticipantId;
   /** 랜덤 별명 (4-1) */
   nickname: string;
-  /** 캐릭터 id. content/characters.json의 id (D-26) */
+  /** 캐릭터 id. content/characters.json의 클레이 5종 id (D-26) */
   character: string;
   /** 운영자(호스트). 입장 때 OPERATOR_KEY와 같은 operatorKey를 보낸 사람 (4-10, D-14) */
   isHost: boolean;
@@ -122,14 +118,12 @@ export interface TopicCard {
 export interface Stage {
   /** 호명된 사람 = 발표자 */
   speakerId: ParticipantId;
-  /** 호명을 수락했는지. 수락 전에는 topic이 null */
-  accepted: boolean;
-  /** 수락 직후 서버가 뽑은 주제. 발표가 끝날 때까지 무대 상단에 고정 (4-8) */
+  /** 호명 때 서버가 뽑은 주제. 발표가 끝날 때까지 무대 상단에 고정 (4-8, D-07) */
   topic: TopicCard | null;
-  /** 주제 다시 뽑기를 썼는지. 1회 [제안] (4-8) */
+  /** 주제 다시 뽑기를 썼는지. 발표 시작 전 1회 [제안] (4-8) */
   topicRedrawn: boolean;
-  /** 호명 응답 마감 시각. 지나면 무응답으로 다음 사람 (3절). 기본 15초, 서버 설정값 (D-09) */
-  respondBy: Timestamp | null;
+  /** 발표 시작 기한. 호명부터 30초, 지나면 다음 사람 (D-09, D-27). 시작하면 null */
+  startBy: Timestamp | null;
   /** 발표 시작 시각 */
   startedAt: Timestamp | null;
   /** 발표 종료 예정 시각. 최대 5분은 서버 설정값이고 앵콜로 늘어날 수 있다 (4-2, 4-5) */
@@ -140,6 +134,11 @@ export interface Stage {
   encoreDeclined: boolean;
   /** 공감 마감 시각. 발표 종료 후 10초 [제안] (4-3) */
   empathyClosesAt: Timestamp | null;
+  /**
+   * 혼자 체험의 예시(봇) 발표 원고. 클라이언트가 브라우저 음성으로 읽고 "예시" 표시와 자막을 함께 보여 준다.
+   * 사람 발표자는 항상 null이다 (D-23)
+   */
+  exampleScript: string | null;
 }
 
 /** 산타 intent 17개 (5-5) */
@@ -211,7 +210,10 @@ export interface PublicState {
   turn: number;
   voiceFloor: VoiceFloor;
   participants: PublicParticipant[];
-  /** 신청 대기열 (최대 5명). 호명은 이 중에서 서버가 랜덤으로 정한다 [제안] */
+  /**
+   * 이번 회차에 아직 차례가 오지 않은 사람. 회차 시작 때 접속자 전원(운영자 제외)이 자동 등록되고
+   * 서버가 랜덤으로 한 명씩 호명한다. 늦게 들어온 사람은 들어가지 않는다 (D-01, D-27)
+   */
   queue: ParticipantId[];
   /** calling·speaking·empathy 단계에서만 채운다 */
   stage: Stage | null;
@@ -327,15 +329,9 @@ export interface ClientToServerEvents {
   'room:join': (req: JoinRequest, ack: AckFn<SelfState>) => void;
   /** TMI 카드 제출 (4-7). 건너뛰려면 보내지 않는다 */
   'card:submit': (req: { text: string }, ack: AckFn) => void;
-  /** 발표 신청 (3절, 4-1) */
-  'queue:apply': (req: EmptyPayload, ack: AckFn) => void;
-  /** 호명 수락 (3절) */
-  'call:accept': (req: TurnPayload, ack: AckFn) => void;
-  /** 호명 패스 (3절) */
-  'call:pass': (req: TurnPayload, ack: AckFn) => void;
-  /** 주제 다시 뽑기, 1회 [제안] (4-8) */
+  /** 주제 다시 뽑기. 발표 시작 전 1회 [제안] (4-8) */
   'topic:redraw': (req: TurnPayload, ack: AckFn) => void;
-  /** 발표 시작. 발표자 본인만, 산타 발화 중에는 불가 (4-2, 5-8) */
+  /** 발표 시작. 호명된 본인만, 호명 후 30초 안에, 산타 발화 중에는 불가 (4-2, 5-8, D-09) */
   'speech:start': (req: TurnPayload, ack: AckFn) => void;
   /** 발표 종료. 발표자 본인이 언제든 (4-2) */
   'speech:end': (req: TurnPayload, ack: AckFn) => void;
