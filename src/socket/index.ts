@@ -76,6 +76,8 @@ export function registerSocket(io: TypedServer, rooms: RoomRegistry, config: Con
     onTurn(socket, 'speech:start', (room, id, turn) => room.startSpeech(id, turn));
     onTurn(socket, 'speech:end', (room, id, turn) => room.endSpeech(id, turn));
     onTurn(socket, 'empathy:send', (room, id, turn) => room.sendEmpathy(id, turn));
+    onTurn(socket, 'encore:request', (room, id, turn) => room.requestEncore(id, turn));
+    onTurn(socket, 'encore:decline', (room, id, turn) => room.declineEncore(id, turn));
     onTurn(socket, 'stop:request', (room, id, turn) => room.requestStop(id, turn));
 
     socket.on('reaction:send', (req, ackRaw) => {
@@ -128,6 +130,8 @@ type TurnEvent =
   | 'speech:start'
   | 'speech:end'
   | 'empathy:send'
+  | 'encore:request'
+  | 'encore:decline'
   | 'stop:request';
 
 /** turn만 싣는 발언 관련 요청 */

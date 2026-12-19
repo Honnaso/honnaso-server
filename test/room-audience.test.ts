@@ -102,3 +102,61 @@ describe('#14 잠깐만요', () => {
     expect(room.snapshot().result?.winners.map((w) => w.id)).not.toContain(speaker);
   });
 });
+
+describe('#15 앵콜', () => {
+  it('관객 절반 이상이면 바로 +1분, 성립 안내는 자막 전용', () => {
+    const { room, audience } = speaking(5);
+    const endsAt = room.stage!.endsAt!;
+    room.requestEncore(audience[0]!, 1);
+    expect(room.stage!.endsAt).toBe(endsAt);
+    room.requestEncore(audience[1]!, 1);
+    expect(room.stage!.endsAt).toBe(endsAt + 60_000);
+    expect(room.stage!.encoreCount).toBe(1);
+    expect(room.snapshot().santa).toMatchObject({ intent: 'extend', delivery: 'caption' });
+    expect(room.voiceFloor).toBe('speaker');
+    expect(room.selfState(audience[0]!)?.encoreRequested).toBe(false);
+  });
+
+  it('늘어난 시간만큼 발표 타이머가 다시 걸린다', () => {
+    const { room, audience } = speaking(3, { speechMs: 60_000 });
+    room.requestEncore(audience[0]!, 1);
+    vi.advanceTimersByTime(60_000);
+    expect(room.phase).toBe('speaking');
+    vi.advanceTimersByTime(60_000);
+    expect(room.phase).toBe('empathy');
+  });
+
+  it('한 발표에서 최대 2회까지', () => {
+    const { room, audience } = speaking(3);
+    for (let i = 0; i < 2; i++) expect(room.requestEncore(audience[0]!, 1).ok).toBe(true);
+    expect(room.stage!.encoreCount).toBe(2);
+    expect(room.requestEncore(audience[0]!, 1)).toEqual({ ok: false, error: 'wrong_phase' });
+  });
+
+  it('발표자가 거절하면 추가분을 회수하고 더 늘리지 않는다 (D-19)', () => {
+    const { room, speaker, audience } = speaking(3, { speechMs: 60_000 });
+    const endsAt = room.stage!.endsAt!;
+    expect(room.declineEncore(speaker, 1)).toEqual({ ok: false, error: 'wrong_phase' });
+    room.requestEncore(audience[0]!, 1);
+    expect(room.declineEncore(audience[0]!, 1)).toEqual({ ok: false, error: 'not_allowed' });
+    expect(room.declineEncore(speaker, 1).ok).toBe(true);
+    expect(room.stage).toMatchObject({ endsAt, encoreDeclined: true });
+    expect(room.requestEncore(audience[1]!, 1)).toEqual({ ok: false, error: 'wrong_phase' });
+    vi.advanceTimersByTime(60_000);
+    expect(room.phase).toBe('empathy');
+  });
+
+  it('앵콜은 공감 수에 영향을 주지 않고, 잠깐만요가 우선한다', () => {
+    const { room, speaker, audience } = speaking(5);
+    room.requestEncore(audience[0]!, 1);
+    room.requestEncore(audience[1]!, 1);
+    expect(room.stage!.encoreCount).toBe(1);
+    room.requestStop(audience[2]!, 1);
+    room.requestStop(audience[3]!, 1);
+    expect(room.hasSpoken(speaker)).toBe(true);
+    expect(room.turn).toBe(2);
+    expect(room.requestEncore(audience[0]!, 1)).toEqual({ ok: false, error: 'stale_turn' });
+    while (room.phase === 'calling') vi.advanceTimersByTime(30_000);
+    expect(room.snapshot().result?.winners ?? []).toEqual([]);
+  });
+});

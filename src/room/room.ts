@@ -52,6 +52,9 @@ export interface RoomSettings {
    */
   santaMsPerChar: number;
   santaMinMs: number;
+  /** 앵콜 한 번에 늘어나는 시간과 한 발표의 최대 횟수 (4-5, D-05) */
+  encoreMs: number;
+  maxEncores: number;
   /** 리액션 이모지 사용자당 간격 (4-4, D-13) */
   reactionIntervalMs: number;
 }
@@ -64,6 +67,8 @@ export const DEFAULT_ROOM_SETTINGS: RoomSettings = {
   warningBeforeEndMs: 60_000,
   santaMsPerChar: 0,
   santaMinMs: 0,
+  encoreMs: 60_000,
+  maxEncores: 2,
   reactionIntervalMs: 1_000,
 };
 
@@ -142,8 +147,9 @@ interface Round {
   called: boolean;
   /** 운영자가 발표를 마감했는지. 마감 후에는 남은 사람을 호명하지 않는다 */
   closed: boolean;
-  /** 지금 발표에 대한 "잠깐만요" 요청. 누가 눌렀는지는 본인 self 상태에만 (4-6) */
+  /** 지금 발표에 대한 "잠깐만요"와 앵콜 요청. 누가 눌렀는지는 본인 self 상태에만 (4-5, 4-6) */
   stopRequests: Set<ParticipantId>;
+  encoreRequests: Set<ParticipantId>;
   /** TMI 카드. 회차 동안만 메모리에 두고 작성자는 바깥에 내리지 않는다 (4-7) */
   cards: { card: TmiCard; authorId: ParticipantId }[];
   /** 발표자 → 공감을 보낸 사람. 수치는 마무리에서도 바깥에 내리지 않는다 (4-3, D-22) */
@@ -167,6 +173,7 @@ function newRound(): Round {
     called: false,
     closed: false,
     stopRequests: new Set(),
+    encoreRequests: new Set(),
     cards: [],
     empathy: new Map(),
     stage: null,
@@ -304,7 +311,7 @@ export class Room {
       sessionToken: m.sessionToken,
       cardSubmitted: this.#round.cards.some((c) => c.authorId === id),
       empathyGivenTo: [...this.#round.empathy].filter(([, givers]) => givers.has(id)).map(([speaker]) => speaker),
-      encoreRequested: false,
+      encoreRequested: this.#round.encoreRequests.has(id),
       stopRequested: this.#round.stopRequests.has(id),
     };
   }
@@ -484,6 +491,7 @@ export class Room {
     stage.endsAt = stage.startedAt + this.settings.speechMs;
     this.#round.phase = 'speaking';
     this.#round.stopRequests = new Set();
+    this.#round.encoreRequests = new Set();
     this.grantFloor();
     this.#scheduleSpeechTimers();
     this.onSpeechStarted();
@@ -700,7 +708,7 @@ export class Room {
   /** 새 회차 준비 직후 */
   protected onRoundReset(): void {}
 
-  // ─── 관객 반응: 리액션(#8), 잠깐만요(#14) ─────────────────
+  // ─── 관객 반응: 리액션(#8), 앵콜(#15), 잠깐만요(#14) ─────────────────
 
   /** 지금 발표를 듣는 관객: 접속 중이고 발표자·운영자가 아닌 사람 */
   #audience(): ParticipantId[] {
@@ -742,6 +750,47 @@ export class Room {
     if (last !== undefined && now - last < this.settings.reactionIntervalMs) return fail('rate_limited');
     this.#lastReaction.set(id, now);
     this.#output.broadcast(this, 'reaction:show', { turn, emoji });
+    return okNull;
+  }
+
+  /**
+   * 앵콜 요청 (4-5). 관객 절반 이상이면 바로 +1분, 한 발표에 최대 2회 (D-05, D-19).
+   * 성립 안내는 자막 전용(extend)이고, 요청 수는 어디에도 내리지 않는다. 성립하면 요청을 비워 다음 앵콜을 다시 모은다.
+   */
+  requestEncore(id: ParticipantId, turn: number): Ack {
+    const check = this.#checkAudience(id, turn);
+    if (check) return check;
+    const r = this.#round;
+    const stage = r.stage!;
+    if (stage.encoreDeclined || stage.encoreCount >= this.settings.maxEncores) return fail('wrong_phase');
+    if (r.encoreRequests.has(id)) return fail('duplicate');
+    r.encoreRequests.add(id);
+    if (this.#reached(r.encoreRequests)) {
+      stage.encoreCount += 1;
+      stage.endsAt = (stage.endsAt ?? Date.now()) + this.settings.encoreMs;
+      r.encoreRequests = new Set();
+      this.#scheduleSpeechTimers();
+      this.say('extend');
+    }
+    this.changed();
+    return okNull;
+  }
+
+  /** 앵콜 거절 (4-5, D-19). 발표자 본인만. 앵콜로 늘어난 시간을 모두 회수하고 이 발표에서는 더 늘리지 않는다 */
+  declineEncore(id: ParticipantId, turn: number): Ack {
+    if (!this.#members.has(id)) return fail('not_joined');
+    if (turn !== this.#turn) return fail('stale_turn');
+    const r = this.#round;
+    const stage = r.stage;
+    if (r.phase !== 'speaking' || !stage) return fail('wrong_phase');
+    if (stage.speakerId !== id) return fail('not_allowed');
+    if (stage.encoreDeclined) return fail('duplicate');
+    if (stage.encoreCount === 0) return fail('wrong_phase');
+    stage.encoreDeclined = true;
+    stage.endsAt = (stage.endsAt ?? Date.now()) - stage.encoreCount * this.settings.encoreMs;
+    r.encoreRequests = new Set();
+    this.#scheduleSpeechTimers();
+    this.changed();
     return okNull;
   }
 
