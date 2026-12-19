@@ -12,6 +12,7 @@ describe('loadConfig', () => {
       operatorKey: null,
       speechSeconds: 300,
       livekit: null,
+      demoBots: 0,
       limits: expect.any(Object),
     });
   });

@@ -43,6 +43,7 @@ export class SoloDirector implements SoloDriver {
   #startScheduled = false;
   #botTurn = 0;
   #gifted = false;
+  #lastPhase: string | null = null;
 
   constructor(room: Room, opts: Partial<SoloOptions> = {}) {
     this.#room = room;
@@ -52,9 +53,15 @@ export class SoloDirector implements SoloDriver {
       if (!res.ok) break;
       const id = res.data.participantId;
       this.#bots.push(id);
-      const card = EXAMPLE_CARDS[i];
-      if (card) room.submitCard(id, card);
     }
+    this.#submitCards();
+  }
+
+  #submitCards(): void {
+    this.#bots.forEach((id, i) => {
+      const card = EXAMPLE_CARDS[i];
+      if (card) this.#room.submitCard(id, card);
+    });
   }
 
   get bots(): readonly ParticipantId[] {
@@ -81,6 +88,14 @@ export class SoloDirector implements SoloDriver {
     const room = this.#room;
     const state = room.snapshot();
     const user = this.#user();
+    // 운영자가 새 회차를 열면(라이브 시연) 처음 상태로 돌아가 다시 진행한다
+    if (state.phase === 'lobby' && this.#lastPhase !== null && this.#lastPhase !== 'lobby') {
+      this.#startScheduled = false;
+      this.#gifted = false;
+      this.#botTurn = 0;
+      this.#submitCards();
+    }
+    this.#lastPhase = state.phase;
     switch (state.phase) {
       case 'lobby':
         // 산타 오프닝이 끝나면 카드 쓸 시간을 준 뒤 운영자 대신 회차를 시작한다
@@ -122,9 +137,9 @@ export class SoloDirector implements SoloDriver {
     }
   }
 
-  /** 체험하는 사람: 봇이 아닌 접속자 */
+  /** 체험하는 사람: 봇도 운영자도 아닌 접속자 */
   #user(): ParticipantId | null {
-    return this.#room.members().find((m) => !m.isExample && m.connectionId !== null)?.id ?? null;
+    return this.#room.members().find((m) => !m.isExample && !m.isHost && m.connectionId !== null)?.id ?? null;
   }
 
   #after(ms: number, fn: () => void): void {

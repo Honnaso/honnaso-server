@@ -20,6 +20,8 @@ export interface RegistryInit {
    * 돌려준 driver는 방 상태가 바뀔 때마다 onChange를 받고, 방을 닫을 때 dispose된다.
    */
   soloDriver?: (room: Room) => SoloDriver;
+  /** 시연용: 라이브 방에 붙이는 driver (DEMO_BOTS). 없으면 라이브 방은 사람과 운영자만 움직인다 */
+  liveDriver?: (room: Room) => SoloDriver;
 }
 
 /** 체험 방을 사람과 같은 메서드로 움직이는 쪽 (src/solo) */
@@ -34,12 +36,25 @@ export interface SoloDriver {
  */
 export class RoomRegistry {
   readonly live: Room;
+  readonly #liveDriver?: SoloDriver;
   readonly #solo = new Map<string, { room: Room; driver?: SoloDriver }>();
   readonly #init: RegistryInit;
 
   constructor(init: RegistryInit) {
     this.#init = init;
-    this.live = this.#create('live', 'live', init.roomCode, init.liveSettings);
+    const holder: { driver?: SoloDriver } = {};
+    this.live = this.#create('live', 'live', init.roomCode, init.liveSettings, this.#withDriver(holder, init.liveDriver));
+    holder.driver = init.liveDriver?.(this.live);
+    this.#liveDriver = holder.driver;
+  }
+
+  /** driver가 있으면 방이 바뀔 때마다 onChange를 받도록 output을 감싼다 */
+  #withDriver(holder: { driver?: SoloDriver }, factory?: (room: Room) => SoloDriver): RoomOutput | undefined {
+    const base = this.#init.output;
+    if (!factory) return base;
+    return base
+      ? { ...base, changed: (r) => (base.changed(r), holder.driver?.onChange()) }
+      : { changed: () => holder.driver?.onChange(), send: () => {}, broadcast: () => {} };
   }
 
   /** ownerKey(socket id)마다 체험 방 하나. 이미 있으면 버리고 새로 만든다. */
@@ -78,6 +93,7 @@ export class RoomRegistry {
 
   dispose(): void {
     for (const key of [...this.#solo.keys()]) this.closeSolo(key);
+    this.#liveDriver?.dispose();
     this.live.dispose();
   }
 
