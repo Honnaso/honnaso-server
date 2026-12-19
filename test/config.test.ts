@@ -10,6 +10,7 @@ describe('loadConfig', () => {
       logLevel: 'info',
       roomCode: null,
       operatorKey: null,
+      speechSeconds: 300,
     });
   });
 

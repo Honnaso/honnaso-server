@@ -24,7 +24,12 @@ export async function buildApp(config: Config): Promise<App> {
   const io: TypedServer = new Server(http.server, {
     cors: { origin: config.clientOrigins },
   });
-  const rooms = new RoomRegistry({ content, roomCode: config.roomCode, output: socketOutput(io) });
+  const rooms = new RoomRegistry({
+    content,
+    roomCode: config.roomCode,
+    output: socketOutput(io),
+    liveSettings: { speechMs: config.speechSeconds * 1000 },
+  });
   registerSocket(io, rooms, config);
 
   http.addHook('preClose', async () => {
