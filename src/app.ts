@@ -63,7 +63,9 @@ export async function buildApp(config: Config, options: BuildOptions = {}): Prom
     liveSettings: { speechMs: config.speechSeconds * 1000, ...SANTA_TIMING },
     soloSettings: { ...SANTA_TIMING, ...SOLO_SETTINGS },
     soloDriver: (room) => new SoloDirector(room),
+    liveDriver: config.demoBots > 0 ? (room) => new SoloDirector(room, { bots: config.demoBots }) : undefined,
   });
+  if (config.demoBots > 0) http.log.info(`시연 모드: 라이브 방 예시 참가자 ${config.demoBots}명`);
   registerSocket(io, rooms, config);
 
   http.addHook('preClose', async () => {
