@@ -80,11 +80,18 @@ describe('시연 모드: 라이브 방 예시 참가자', () => {
     }
   });
 
-  it('봇 4명이면 다섯 번째 사람 다음은 방이 가득 찬다', () => {
+  it('두 번째 사람이 오면 봇 4명이 빠지고 자동 시작 대신 방장이 시작한다', () => {
     const { room, rooms } = openLiveDemo(4);
-    expect(room.join({ connectionId: 'human-1' }).ok).toBe(true);
+    const first = room.join({ connectionId: 'human-1' });
+    if (!first.ok) throw new Error(first.error);
+    vi.advanceTimersByTime(1000);
     const extra = room.join({ connectionId: 'human-2' });
-    expect(extra.ok).toBe(false);
+    expect(extra.ok).toBe(true);
+    expect(room.snapshot().participants).toHaveLength(2);
+    vi.advanceTimersByTime(120_000);
+    expect(room.phase).toBe('lobby');
+    expect(room.hostCommand(first.data.participantId, { type: 'start_round' }).ok).toBe(true);
+    expect(room.snapshot().queue).toHaveLength(1);
     rooms.dispose();
   });
 

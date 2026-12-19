@@ -32,7 +32,7 @@ describe('#21 회차 시작과 자동 대기열 (D-01, D-27)', () => {
     expect(room.hostCommand(h, { type: 'start_round' })).toEqual({ ok: false, error: 'wrong_phase' });
   });
 
-  it('운영자가 아니면 회차를 시작할 수 없다', () => {
+  it('방장 혼자서는 회차를 시작할 수 없다', () => {
     const room = makeRoom();
     const [a] = joinMany(room, 1);
     expect(room.hostCommand(a!, { type: 'start_round' })).toEqual({ ok: false, error: 'not_allowed' });
@@ -272,5 +272,36 @@ describe('#26 시작 기한', () => {
     expect(room.stage!.startBy! - Date.now()).toBe(20_000);
     vi.advanceTimersByTime(20_000);
     expect(room.turn).toBe(2);
+  });
+});
+
+describe('라이브 방장', () => {
+  it('첫 입장자가 시작해도 두 사람 모두 발표하고 관객만 공감할 수 있다', () => {
+    const room = makeRoom();
+    const [a, b] = joinMany(room, 2);
+    expect(room.hostCommand(b!, { type: 'start_round' }).ok).toBe(false);
+    expect(room.hostCommand(a!, { type: 'open_room' }).ok).toBe(false);
+    expect(room.hostCommand(a!, { type: 'start_round' }).ok).toBe(true);
+    const { stage, queue, turn } = room.snapshot();
+    const speaker = stage!.speakerId;
+    const audience = queue[0]!;
+    expect([speaker, audience].sort()).toEqual([a, b].sort());
+    expect(room.hostCommand(a!, { type: 'end_round' }).ok).toBe(false);
+    vi.advanceTimersByTime(stage!.startBy! - Date.now() - 1000);
+    expect(room.startSpeech(speaker, turn).ok).toBe(true);
+    expect(room.sendEmpathy(speaker, turn).ok).toBe(false);
+    expect(room.sendEmpathy(audience, turn).ok).toBe(true);
+    expect(room.sendEmpathy(audience, turn).ok).toBe(false);
+  });
+
+  it('연결이 끊긴 참가자와 봇은 방장과 인원 계산에서 제외한다', () => {
+    const room = makeRoom();
+    room.join({ connectionId: 'bot', isExample: true });
+    const [a, b] = joinMany(room, 2);
+    room.disconnect(a!, 'c0');
+    expect(room.hostCommand(b!, { type: 'start_round' }).ok).toBe(false);
+    joinMany(room, 1, 'new');
+    expect(room.hostCommand(a!, { type: 'start_round' }).ok).toBe(false);
+    expect(room.hostCommand(b!, { type: 'start_round' }).ok).toBe(true);
   });
 });

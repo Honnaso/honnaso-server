@@ -359,6 +359,14 @@ export class Room {
     if (this.#disposed) return fail('wrong_phase');
     const existing = opts.sessionToken ? this.#findBySession(opts.sessionToken) : undefined;
 
+    // 시연 봇이 정원을 채운 경우에도 두 번째 사람은 입장할 수 있어야 한다.
+    if (this.mode === 'live' && this.#round.phase === 'lobby' && this.settings.examplesFirst
+      && !opts.isHost && !opts.isExample && !existing?.isHost && !existing?.isExample
+      && this.members().some((p) => p.id !== existing?.id && p.connectionId !== null && !p.isHost && !p.isExample)) {
+      for (const p of this.members()) if (p.isExample) this.#members.delete(p.id);
+      this.#round.cards = this.#round.cards.filter(({ authorId }) => this.#members.has(authorId));
+    }
+
     if (existing) {
       const asHost = existing.isHost || opts.isHost === true;
       if (existing.connectionId === null && !asHost && this.#speakerSeats() >= this.settings.maxParticipants) {
@@ -499,11 +507,16 @@ export class Room {
     return okNull;
   }
 
-  /** 운영자 명령 (4-10). 운영자가 아니면 거부한다 */
+  /** 전용 운영자 외에는 라이브 방장에게 시작 권한만 부여한다. 방장도 발표 순서에 포함된다. */
   hostCommand(id: ParticipantId, cmd: HostCommand): Ack {
     const m = this.#members.get(id);
     if (!m) return fail('not_joined');
-    if (!m.isHost) return fail('not_allowed');
+    if (!m.isHost) {
+      if (this.mode !== 'live' || cmd.type !== 'start_round') return fail('not_allowed');
+      // members()는 입장 순서다. 이탈한 방장의 자리는 다음 접속자가 맡는다.
+      const players = this.members().filter((p) => p.connectionId !== null && !p.isHost && !p.isExample);
+      if (players.length < 2 || players[0]?.id !== id) return fail('not_allowed');
+    }
     switch (cmd.type) {
       case 'open_room':
         return this.openRound();

@@ -75,7 +75,7 @@ describe('#12 운영자 API', () => {
     expect(room.phase).toBe('ended');
   });
 
-  it('운영자 권한이 없는 참가자의 호출은 모두 거부된다', () => {
+  it('방장은 시작 외 명령이 거부되고 나머지 참가자는 모든 명령이 거부된다', () => {
     const { room, ids } = setup();
     const commands: HostCommand[] = [
       { type: 'open_room' },
@@ -86,7 +86,10 @@ describe('#12 운영자 API', () => {
       { type: 'close_speeches' },
       { type: 'end_round' },
     ];
-    for (const cmd of commands) expect(room.hostCommand(ids[0]!, cmd)).toEqual({ ok: false, error: 'not_allowed' });
+    for (const cmd of commands) {
+      expect(room.hostCommand(ids[1]!, cmd)).toEqual({ ok: false, error: 'not_allowed' });
+      if (cmd.type !== 'start_round') expect(room.hostCommand(ids[0]!, cmd)).toEqual({ ok: false, error: 'not_allowed' });
+    }
     expect(room.phase).toBe('lobby');
   });
 });

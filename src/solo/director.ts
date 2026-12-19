@@ -70,6 +70,11 @@ export class SoloDirector implements SoloDriver {
 
   /** Room.changed 안에서 불리므로 바로 행동하지 않고 다음 틱에 한 번만 본다 */
   onChange(): void {
+    // 두 번째 실제 참가자가 입장해 시연 봇이 빠지면 자동 시작과 예시 선물을 취소한다.
+    if (this.#room.mode === 'live' && !this.#bots.some((id) => this.#room.member(id))) {
+      this.dispose();
+      return;
+    }
     if (this.#pending || this.#disposed) return;
     this.#pending = true;
     this.#after(0, () => {
