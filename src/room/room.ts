@@ -341,6 +341,7 @@ export class Room {
     if (!m) return undefined;
     return {
       participantId: m.id,
+      canStartRound: this.#round.phase === 'lobby' && this.#isReadyLeader(id),
       sessionToken: m.sessionToken,
       cardSubmitted: this.#round.cards.some((c) => c.authorId === id),
       empathyGivenTo: [...this.#round.empathy].filter(([, givers]) => givers.has(id)).map(([speaker]) => speaker),
@@ -515,16 +516,17 @@ export class Room {
     return okNull;
   }
 
+  #isReadyLeader(id: ParticipantId): boolean {
+    if (this.mode !== 'live') return false;
+    const players = this.members().filter((p) => p.connectionId !== null && !p.isHost && !p.isExample);
+    return players.length >= 2 && players[0]?.id === id;
+  }
+
   /** 전용 운영자 외에는 라이브 방장에게 시작 권한만 부여한다. 방장도 발표 순서에 포함된다. */
   hostCommand(id: ParticipantId, cmd: HostCommand): Ack {
     const m = this.#members.get(id);
     if (!m) return fail('not_joined');
-    if (!m.isHost) {
-      if (this.mode !== 'live' || cmd.type !== 'start_round') return fail('not_allowed');
-      // members()는 입장 순서다. 이탈한 방장의 자리는 다음 접속자가 맡는다.
-      const players = this.members().filter((p) => p.connectionId !== null && !p.isHost && !p.isExample);
-      if (players.length < 2 || players[0]?.id !== id) return fail('not_allowed');
-    }
+    if (!m.isHost && (cmd.type !== 'start_round' || !this.#isReadyLeader(id))) return fail('not_allowed');
     switch (cmd.type) {
       case 'open_room':
         return this.openRound();
