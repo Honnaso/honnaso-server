@@ -152,6 +152,8 @@ interface Round {
   encoreRequests: Set<ParticipantId>;
   /** TMI 카드. 회차 동안만 메모리에 두고 작성자는 바깥에 내리지 않는다 (4-7) */
   cards: { card: TmiCard; authorId: ParticipantId }[];
+  /** 선물 박스를 받은 사람. 회차가 끝나면 빈 reward:cards로 열린 카드를 지운다 (#26) */
+  rewarded: Set<ParticipantId>;
   /** 발표자 → 공감을 보낸 사람. 수치는 마무리에서도 바깥에 내리지 않는다 (4-3, D-22) */
   empathy: Map<ParticipantId, Set<ParticipantId>>;
   stage: Stage | null;
@@ -172,6 +174,7 @@ function newRound(): Round {
     welcomed: false,
     called: false,
     closed: false,
+    rewarded: new Set(),
     stopRequests: new Set(),
     encoreRequests: new Set(),
     cards: [],
@@ -224,6 +227,8 @@ export class Room {
   /** 차례를 기다리는 산타 멘트. 한 번에 하나씩, 발표자가 말하는 동안 음성 멘트는 기다린다 (5-8) */
   #santaQueue: (ComposedLine & { turn: number })[] = [];
   #santaTimer: ReturnType<typeof setTimeout> | null = null;
+  /** 지금 산타 음성 멘트가 끝나는 시각 */
+  #santaUntil: number | null = null;
   readonly #drawTopic: (usedIds: ReadonlySet<string>) => TopicCard | null;
   readonly #voice: VoiceGate;
   /** 지금 발언권을 가진 사람. 한 번에 한 명뿐이다 (4-2) */
@@ -285,6 +290,31 @@ export class Room {
     return this.members().filter((m) => m.connectionId !== null).length;
   }
 
+  /** 정원(4-1)에 드는 접속자: 운영자 제외 (#26) */
+  #speakerSeats(): number {
+    return this.members().filter((m) => m.connectionId !== null && !m.isHost).length;
+  }
+
+  /** 운영자는 발표 순서에서 빠진다 */
+  #makeHost(m: Member): void {
+    m.isHost = true;
+    this.#round.queue = this.#round.queue.filter((id) => id !== m.id);
+  }
+
+  /**
+   * 이미 입장한 참가자를 운영자로 올린다. 같은 탭(같은 연결)에서 유효한 운영자 키로 다시 입장할 때 (#26).
+   * 키 확인은 소켓 계층이 한다.
+   */
+  promoteHost(id: ParticipantId): Ack<SelfState> {
+    const m = this.#members.get(id);
+    if (!m) return fail('not_joined');
+    if (!m.isHost) {
+      this.#makeHost(m);
+      this.changed();
+    }
+    return ok(this.selfState(id)!);
+  }
+
   snapshot(): PublicState {
     const r = this.#round;
     return {
@@ -327,20 +357,22 @@ export class Room {
     const existing = opts.sessionToken ? this.#findBySession(opts.sessionToken) : undefined;
 
     if (existing) {
-      if (existing.connectionId === null && this.connectedCount() >= this.settings.maxParticipants) {
+      const asHost = existing.isHost || opts.isHost === true;
+      if (existing.connectionId === null && !asHost && this.#speakerSeats() >= this.settings.maxParticipants) {
         return fail('room_full');
       }
       existing.connectionId = opts.connectionId;
-      if (opts.isHost) existing.isHost = true;
+      if (opts.isHost) this.#makeHost(existing);
       this.changed();
-      if (!existing.isExample) this.#voice.join(this.id, existing.id, this.#turn);
+      if (!existing.isExample) this.#voice.refresh(this.id, existing.id, this.#turn);
       if (this.#round.phase === 'finale' && this.#round.result?.winners.some((w) => w.id === existing.id)) {
-        queueMicrotask(() => this.#output.send(this, existing.id, 'reward:cards', { cards: this.cardsFor(existing.id) }));
+        queueMicrotask(() => this.sendCards(existing.id));
       }
       return ok(this.selfState(existing.id)!);
     }
 
-    if (this.connectedCount() >= this.settings.maxParticipants) return fail('room_full');
+    // 운영자는 5명 정원에 들어가지 않는다 (#26)
+    if (!opts.isHost && this.#speakerSeats() >= this.settings.maxParticipants) return fail('room_full');
 
     const members = this.members();
     const member: Member = {
@@ -353,7 +385,7 @@ export class Room {
       connectionId: opts.connectionId,
     };
     this.#members.set(member.id, member);
-    if (!member.isExample) this.#voice.join(this.id, member.id, this.#turn);
+    if (!member.isExample) this.#voice.refresh(this.id, member.id, this.#turn);
     if (!member.isExample && this.#round.phase === 'lobby' && !this.#round.welcomed) {
       this.#round.welcomed = true;
       this.say('welcome');
@@ -410,6 +442,7 @@ export class Room {
 
   /** 방 열기: 새 회차를 lobby로 준비한다. 공감·카드·대기열은 넘기지 않고 끊긴 참가자는 정리한다 (3절, D-16) */
   openRound(): Ack {
+    this.#clearRewards();
     this.revokeFloor();
     this.#clearSanta();
     this.#clearTimer();
@@ -434,6 +467,7 @@ export class Room {
     this.#round.phase = 'ended';
     // 카드는 회차 종료 후 삭제한다 (4-7)
     this.#round.cards = [];
+    this.#clearRewards();
     this.changed();
     return okNull;
   }
@@ -443,7 +477,13 @@ export class Room {
     const check = this.#checkCalled(id, turn);
     if (check) return check;
     const stage = this.#round.stage!;
+    if (stage.startBy !== null && Date.now() >= stage.startBy) return fail('stale_turn');
     if (stage.topicRedrawn) return fail('duplicate');
+    // 발표자에게 남은 시간(산타 안내 시간 제외)은 다시 뽑기 안내 뒤에도 그대로 둔다 (#26)
+    const speakerLeft = Math.min(
+      this.settings.startTimeoutMs,
+      Math.max(0, (stage.startBy ?? Date.now()) - Date.now() - this.#santaBusyMs()),
+    );
     const next = this.#drawTopic(this.#round.usedTopicIds);
     if (next) {
       stage.topic = next;
@@ -451,6 +491,7 @@ export class Room {
     }
     stage.topicRedrawn = true;
     this.#sayTopic();
+    this.#armStartDeadline(speakerLeft);
     this.changed();
     return okNull;
   }
@@ -486,6 +527,8 @@ export class Room {
     const check = this.#checkCalled(id, turn);
     if (check) return check;
     const stage = this.#round.stage!;
+    // 타이머가 아직 돌지 않았어도 기한이 지난 요청은 받지 않는다 (#26)
+    if (stage.startBy !== null && Date.now() >= stage.startBy) return fail('stale_turn');
     if (this.#voiceFloor === 'santa') return fail('wrong_phase');
     this.#clearTimer();
     stage.startBy = null;
@@ -664,11 +707,13 @@ export class Room {
       this.#santa = { seq: this.#santaSeq, turn: next.turn, intent: next.intent, text: next.text, delivery: next.delivery };
       this.#recentLines = [...this.#recentLines, next.text].slice(-3);
       if (next.delivery !== 'voice') continue;
-      const ms = Math.max(this.settings.santaMinMs, next.text.length * this.settings.santaMsPerChar);
+      const ms = this.#santaMs(next.text);
       if (ms <= 0) continue;
       this.#voiceFloor = 'santa';
+      this.#santaUntil = Date.now() + ms;
       this.#santaTimer = setTimeout(() => {
         this.#santaTimer = null;
+        this.#santaUntil = null;
         if (this.#disposed) return;
         if (this.#voiceFloor === 'santa') this.#voiceFloor = null;
         this.#playSanta(true);
@@ -677,9 +722,24 @@ export class Room {
     if (emit) this.changed();
   }
 
+  /** 산타 음성 멘트 읽기 시간 어림 */
+  #santaMs(text: string): number {
+    return Math.max(this.settings.santaMinMs, text.length * this.settings.santaMsPerChar);
+  }
+
+  /** 지금 말하는 멘트와 줄 선 음성 멘트를 다 읽을 때까지 남은 시간 */
+  #santaBusyMs(): number {
+    const current = this.#santaUntil === null ? 0 : Math.max(0, this.#santaUntil - Date.now());
+    const queued = this.#santaQueue
+      .filter((l) => l.delivery === 'voice')
+      .reduce((sum, l) => sum + Math.max(0, this.#santaMs(l.text)), 0);
+    return current + queued;
+  }
+
   #clearSanta(): void {
     if (this.#santaTimer) clearTimeout(this.#santaTimer);
     this.#santaTimer = null;
+    this.#santaUntil = null;
     this.#santaQueue = [];
     if (this.#voiceFloor === 'santa') this.#voiceFloor = null;
   }
@@ -925,8 +985,15 @@ export class Room {
   sendCards(id: ParticipantId): Ack {
     if (!this.#members.has(id)) return fail('not_joined');
     if (this.#round.phase !== 'finale') return fail('wrong_phase');
+    this.#round.rewarded.add(id);
     this.#output.send(this, id, 'reward:cards', { cards: this.cardsFor(id) });
     return okNull;
+  }
+
+  /** 회차가 끝나면 선물 박스를 받은 사람에게 빈 카드 목록을 보내 열린 카드를 지운다 (#26) */
+  #clearRewards(): void {
+    for (const id of this.#round.rewarded) this.#output.send(this, id, 'reward:cards', { cards: [] });
+    this.#round.rewarded.clear();
   }
 
   /**
@@ -981,14 +1048,28 @@ export class Room {
     r.called = true;
     this.say('call_speaker', { nickname: this.#members.get(speakerId)?.nickname ?? '' });
     this.#sayTopic();
+    this.#armStartDeadline(this.settings.startTimeoutMs);
+    // 호명된 사람에게 새 순번의 (듣기 전용) 토큰 (#26)
+    this.#voice.refresh(this.id, speakerId, this.#turn);
+    this.changed();
+  }
+
+  /**
+   * 시작 기한 = 산타 안내(호명·주제 공개)가 끝나는 시각 + speakerMs (D-09, #26).
+   * 산타가 말하는 동안에는 시작할 수 없으므로 그 시간은 기한에서 빼지 않는다.
+   */
+  #armStartDeadline(speakerMs: number): void {
+    const stage = this.#round.stage;
+    if (!stage) return;
+    const wait = this.#santaBusyMs() + speakerMs;
+    stage.startBy = Date.now() + wait;
     const turn = this.#turn;
-    this.#setTimer(this.settings.startTimeoutMs, () => {
+    this.#setTimer(wait, () => {
       if (this.#turn === turn && this.#round.phase === 'calling') {
         this.say('silence');
         this.#advance();
       }
     });
-    this.changed();
   }
 
   #enterFinale(): void {

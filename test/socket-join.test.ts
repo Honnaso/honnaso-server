@@ -87,3 +87,41 @@ describe('#1 room:join', () => {
     expect(app.rooms.live.connectedCount()).toBe(0);
   });
 });
+
+describe('#26 같은 탭에서 운영자 인증', () => {
+  it('입장한 연결에서 유효한 운영자 키로 다시 입장하면 같은 참가자가 운영자가 된다', async () => {
+    const { app, open } = await setup();
+    const c = await open();
+    const first = await c.emitWithAck('room:join', { mode: 'live', roomCode: 'XMAS' });
+    if (!first.ok) throw new Error(first.error);
+    const id = first.data.participantId;
+
+    expect(await c.emitWithAck('room:join', { mode: 'live', roomCode: 'XMAS' })).toEqual({ ok: false, error: 'duplicate' });
+    expect(await c.emitWithAck('room:join', { mode: 'live', roomCode: 'XMAS', operatorKey: 'wrong' })).toEqual({
+      ok: false,
+      error: 'not_allowed',
+    });
+    expect(app.rooms.live.member(id)?.isHost).toBe(false);
+
+    const hostState = nextState(c, (s) => s.participants.some((p) => p.id === id && p.isHost));
+    const again = await c.emitWithAck('room:join', { mode: 'live', roomCode: 'xmas ', operatorKey: 'santa-key' });
+    expect(again.ok && again.data.participantId).toBe(id);
+    await hostState;
+    expect(app.rooms.live.member(id)?.isHost).toBe(true);
+    expect(JSON.stringify(again)).not.toContain('santa-key');
+  });
+
+  it('혼자 체험 중인 탭에서도 운영자 키로 라이브 방에 운영자로 들어간다', async () => {
+    const { app, open } = await setup();
+    const c = await open();
+    expect((await c.emitWithAck('room:join', { mode: 'solo' })).ok).toBe(true);
+    expect(app.rooms.soloCount).toBe(1);
+
+    const res = await c.emitWithAck('room:join', { mode: 'live', roomCode: 'XMAS', operatorKey: 'santa-key' });
+    if (!res.ok) throw new Error(res.error);
+    expect(app.rooms.soloCount).toBe(0);
+    expect(app.rooms.live.member(res.data.participantId)?.isHost).toBe(true);
+    expect(await c.emitWithAck('speech:start', { turn: 0 })).toEqual({ ok: false, error: 'wrong_phase' });
+  });
+});
+

@@ -45,7 +45,18 @@ export function registerSocket(io: TypedServer, rooms: RoomRegistry, config: Con
     socket.on('room:join', (req, ackRaw) => {
       const ack = safeAck<SelfState>(ackRaw);
       if (!isJoinRequest(req)) return ack(reject('invalid_input'));
-      if (socket.data.session) return ack(reject('duplicate'));
+      const current = socket.data.session;
+      if (current) {
+        // 같은 탭(같은 연결)에서 운영자 키로 다시 입장하면 운영자로 인증한다 (#26). 그 밖의 재입장은 duplicate
+        if (req.mode !== 'live' || req.operatorKey === undefined) return ack(reject('duplicate'));
+        if (!roomCodeMatches(req.roomCode, config.roomCode)) return ack(reject('invalid_code'));
+        if (!operatorKeyMatches(req.operatorKey, config.operatorKey)) return ack(reject('not_allowed'));
+        if (current.room === rooms.live) return ack(rooms.live.promoteHost(current.participantId));
+        // 혼자 체험 중이었으면 체험 방을 닫고 라이브 방에 운영자로 들어간다
+        void socket.leave(current.room.channel);
+        rooms.closeSolo(socket.id);
+        socket.data.session = undefined;
+      }
 
       let isHost = false;
       let room: Room;

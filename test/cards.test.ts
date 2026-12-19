@@ -119,4 +119,25 @@ describe('#7 TMI 카드', () => {
     room.hostCommand(host, { type: 'end_round' });
     expect(room.cardsFor(ids[0]!).map((c) => c.text)).toEqual([content.santaCard.text]);
   });
+
+  it('회차가 끝나면 카드를 받은 사람에게 빈 reward:cards를 보내 열린 카드를 지운다 (#26)', () => {
+    const { room, rec, host, ids } = setup(2);
+    runShow(room, host, [ids[0]!], () => [ids[1]!]);
+    expect(cardsSentTo(rec, ids[0]!)).toHaveLength(1);
+    room.hostCommand(host, { type: 'end_round' });
+    expect(cardsSentTo(rec, ids[0]!).at(-1)).toEqual([]);
+    expect(cardsSentTo(rec, ids[1]!)).toEqual([]);
+
+    // 바로 새 회차를 열어도 한 번만 보낸다
+    room.hostCommand(host, { type: 'open_room' });
+    expect(cardsSentTo(rec, ids[0]!)).toHaveLength(2);
+  });
+
+  it('마무리에서 바로 방을 다시 열어도 열린 카드를 지운다', () => {
+    const { room, rec, host, ids } = setup(2);
+    runShow(room, host, [ids[0]!], () => [ids[1]!]);
+    room.hostCommand(host, { type: 'open_room' });
+    expect(cardsSentTo(rec, ids[0]!).at(-1)).toEqual([]);
+  });
 });
+

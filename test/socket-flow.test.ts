@@ -26,7 +26,8 @@ describe('#21 소켓으로 시작·호명·발표 시작', () => {
     const state = await calling;
     expect(state.stage?.speakerId).toBe(joined.data.participantId);
     expect(state.stage?.topic).not.toBeNull();
-    expect(state.stage!.startBy! - state.serverTime).toBe(30_000);
+    // 기한은 산타의 호명·주제 안내가 끝난 뒤 30초 (#26)
+    expect(state.stage!.startBy! - state.serverTime).toBeGreaterThan(30_000);
 
     expect(await user.emitWithAck('speech:start', { turn: state.turn - 1 })).toEqual({ ok: false, error: 'stale_turn' });
     expect(await user.emitWithAck('speech:start', { turn: 'x' } as never)).toEqual({ ok: false, error: 'invalid_input' });

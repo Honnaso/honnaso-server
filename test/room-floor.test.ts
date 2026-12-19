@@ -9,7 +9,7 @@ afterEach(() => vi.useRealTimers());
 function setup() {
   const log: string[] = [];
   const voice: VoiceGate = {
-    join: () => {},
+    refresh: () => {},
     grant: (_room, id, turn) => log.push(`grant ${id}@${turn}`),
     revoke: (_room, id, turn) => log.push(`revoke ${id}@${turn}`),
   };
