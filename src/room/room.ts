@@ -116,6 +116,8 @@ interface Round {
   /** 발표 시작까지 간 사람 중 잠깐만요로 중단된 사람 (4-6) */
   interrupted: Set<ParticipantId>;
   usedTopicIds: Set<string>;
+  /** 발표자 → 공감을 보낸 사람. 수치는 마무리에서도 바깥에 내리지 않는다 (4-3, D-22) */
+  empathy: Map<ParticipantId, Set<ParticipantId>>;
   stage: Stage | null;
   result: RoundResult | null;
 }
@@ -131,6 +133,7 @@ function newRound(): Round {
     spoken: new Set(),
     interrupted: new Set(),
     usedTopicIds: new Set(),
+    empathy: new Map(),
     stage: null,
     result: null,
   };
@@ -254,7 +257,7 @@ export class Room {
       participantId: m.id,
       sessionToken: m.sessionToken,
       cardSubmitted: false,
-      empathyGivenTo: [],
+      empathyGivenTo: [...this.#round.empathy].filter(([, givers]) => givers.has(id)).map(([speaker]) => speaker),
       encoreRequested: false,
       stopRequested: false,
     };
@@ -518,9 +521,52 @@ export class Room {
   /** 새 회차 준비 직후 */
   protected onRoundReset(): void {}
 
-  /** 마무리 결과. 공감 집계(#6)와 카드(#7)가 채운다 */
+  // ─── 공감 (#6) ──────────────────────────────────────────────────────
+
+  /**
+   * 공감. 현재 발표자 제외, 발표자당 한 번, 발표 중부터 공감 구간 마감까지 (4-3).
+   * 봇의 공감은 받되 집계에서 뺀다.
+   */
+  sendEmpathy(id: ParticipantId, turn: number): Ack {
+    const r = this.#round;
+    if (!this.#members.has(id)) return fail('not_joined');
+    if (turn !== this.#turn) return fail('stale_turn');
+    if ((r.phase !== 'speaking' && r.phase !== 'empathy') || !r.stage) return fail('wrong_phase');
+    const speaker = r.stage.speakerId;
+    if (speaker === id) return fail('not_allowed');
+    const givers = r.empathy.get(speaker) ?? new Set<ParticipantId>();
+    if (givers.has(id)) return fail('duplicate');
+    givers.add(id);
+    r.empathy.set(speaker, givers);
+    this.changed();
+    return okNull;
+  }
+
+  /**
+   * 공감왕: 발표를 마친 사람 중 잠깐만요로 중단되지 않은 사람에서 공감 최다. 동점이면 모두 공동 1등,
+   * 공감이 0개면 수상자 없음 (4-3). 카드 수는 #7이 채운다.
+   */
   protected computeResult(): RoundResult {
-    return { winners: [], cardCount: 1 };
+    const r = this.#round;
+    const counts = [...r.spoken]
+      .filter((id) => !r.interrupted.has(id))
+      .map((id) => {
+        const givers = [...(r.empathy.get(id) ?? [])].filter((g) => !this.#members.get(g)?.isExample);
+        return { id, count: givers.length };
+      });
+    const max = Math.max(0, ...counts.map((c) => c.count));
+    const winners =
+      max === 0
+        ? []
+        : counts
+            .filter((c) => c.count === max)
+            .map((c) => ({ id: c.id, nickname: this.#members.get(c.id)?.nickname ?? '' }));
+    return { winners, cardCount: this.cardCount() };
+  }
+
+  /** 선물 박스 카드 수. 산타 기본 카드 1장 포함 (#7) */
+  protected cardCount(): number {
+    return 1;
   }
 
   /** 다음 호명 또는 발표 마감 */
