@@ -41,12 +41,15 @@ describe('시연 모드: 라이브 방 예시 참가자', () => {
     rooms.dispose();
   });
 
-  it('사람이 마지막으로 들어오면 자동으로 시작해 봇 발표를 거쳐 마무리까지 간다', () => {
+  it('사람 혼자서는 대기하고 수동으로 시작하면 봇 발표를 거쳐 마무리까지 간다', () => {
     const { room, rooms } = openLiveDemo(4);
     const joined = room.join({ connectionId: 'human-1' });
     expect(joined.ok).toBe(true);
     expect(room.snapshot().participants).toHaveLength(5);
 
+    vi.advanceTimersByTime(120_000);
+    expect(room.phase).toBe('lobby');
+    room.startRound();
     const phases = runUntilFinale(room, 20 * 60);
     expect(phases).toContain('calling');
     expect(phases).toContain('speaking');
@@ -60,6 +63,7 @@ describe('시연 모드: 라이브 방 예시 참가자', () => {
       const joined = room.join({ connectionId: 'me' });
       if (!joined.ok) throw new Error(joined.error);
       const me = joined.data.participantId;
+      room.startRound();
       const order: string[] = [];
       let presented = false;
       for (let i = 0; i < 30 * 60 && room.phase !== 'finale'; i++) {
@@ -103,10 +107,11 @@ describe('시연 모드: 라이브 방 예시 참가자', () => {
     rooms.dispose();
   });
 
-  it('운영자가 새 회차를 열면 봇이 남아 있고 다시 자동으로 진행된다', () => {
+  it('운영자가 새 회차를 열면 봇이 남아 있고 다시 시작할 수 있다', () => {
     const { room, rooms } = openLiveDemo(3);
     const human = room.join({ connectionId: 'human-1' });
     expect(human.ok).toBe(true);
+    room.startRound();
     runUntilFinale(room, 20 * 60);
     expect(room.phase).toBe('finale');
 
@@ -115,6 +120,9 @@ describe('시연 모드: 라이브 방 예시 참가자', () => {
     expect(room.phase).toBe('lobby');
     expect(room.snapshot().participants.filter((p) => p.isExample)).toHaveLength(3);
 
+    vi.advanceTimersByTime(120_000);
+    expect(room.phase).toBe('lobby');
+    room.startRound();
     const phases = runUntilFinale(room, 20 * 60);
     expect(phases).toContain('speaking');
     expect(phases.at(-1)).toBe('finale');

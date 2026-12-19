@@ -57,7 +57,7 @@ export interface RoomSettings {
   maxEncores: number;
   /** 리액션 이모지 사용자당 간격 (4-4, D-13) */
   reactionIntervalMs: number;
-  /** 시연용(DEMO_BOTS): 예시 참가자를 먼저 호명하고 사람은 마지막에 부른다. 기본 false = 모두 랜덤 */
+  /** 시연용(DEMO_BOTS): 예시 참가자를 먼저 호명하고 사람은 마지막에 부른다. 일반 라이브 회차는 입장 순서 */
   examplesFirst: boolean;
 }
 
@@ -359,6 +359,13 @@ export class Room {
     if (this.#disposed) return fail('wrong_phase');
     const existing = opts.sessionToken ? this.#findBySession(opts.sessionToken) : undefined;
 
+    // 빈 방에 새 그룹이 입장할 때 이전 회차와 카드를 넘기지 않는다. 세션 복구는 유지한다.
+    if (this.mode === 'live' && !existing && !opts.isExample && !opts.isHost
+      && this.members().some((p) => !p.isHost && !p.isExample)
+      && !this.members().some((p) => p.connectionId !== null && !p.isExample)) {
+      this.openRound();
+    }
+
     // 시연 봇이 정원을 채운 경우에도 두 번째 사람은 입장할 수 있어야 한다.
     if (this.mode === 'live' && this.#round.phase === 'lobby' && this.settings.examplesFirst
       && !opts.isHost && !opts.isExample && !existing?.isHost && !existing?.isExample
@@ -446,6 +453,7 @@ export class Room {
       .filter((m) => !m.isHost && m.connectionId !== null)
       .map((m) => m.id);
     if (lineup.length === 0) return fail('wrong_phase');
+    if (this.mode === 'live') this.#clearSanta();
     r.queue = lineup;
     this.#callNext();
     return okNull;
@@ -1040,7 +1048,7 @@ export class Room {
   }
 
   /**
-   * 남은 대기열에서 랜덤으로 한 명을 호명한다 (D-01, D-27). 뽑힌 사람이 끊겨 있으면 건너뛴다 (D-25).
+   * 라이브에서는 방장부터 입장 순서대로 호명한다. 뽑힌 사람이 끊겨 있으면 건너뛴다 (D-25).
    * 호명과 함께 주제를 공개하고 30초 시작 기한을 건다. 남은 사람이 없으면 마무리로.
    */
   #callNext(): void {
@@ -1048,7 +1056,7 @@ export class Room {
     let speakerId: ParticipantId | undefined;
     while (r.queue.length > 0) {
       const examples = this.settings.examplesFirst ? r.queue.filter((q) => this.#members.get(q)?.isExample) : [];
-      const id = pick(examples.length > 0 ? examples : r.queue, this.random);
+      const id = this.mode === 'live' ? (examples[0] ?? r.queue[0]!) : pick(r.queue, this.random);
       r.queue = r.queue.filter((q) => q !== id);
       if (this.#members.get(id)?.connectionId != null) {
         speakerId = id;

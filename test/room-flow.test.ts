@@ -74,7 +74,7 @@ describe('#21 회차 시작과 자동 대기열 (D-01, D-27)', () => {
 });
 
 describe('#21 호명과 30초 시작 기한 (D-07, D-09)', () => {
-  it('호명 대상은 서버가 랜덤으로 정하고, 호명과 함께 주제와 시작 기한을 공개한다', () => {
+  it('호명 대상은 입장 순서로 정하고, 호명과 함께 주제와 시작 기한을 공개한다', () => {
     const topic: TopicCard = content.topics[0]!;
     const drawTopic = vi.fn(() => topic);
     const room = new Room({ id: 't', mode: 'live', roomCode: 'XMAS', content, drawTopic, random: sequenceRandom([0.99]) });
@@ -85,9 +85,9 @@ describe('#21 호명과 30초 시작 기한 (D-07, D-09)', () => {
     const s = room.snapshot();
     expect(s.phase).toBe('calling');
     expect(s.turn).toBe(1);
-    expect(s.stage).toMatchObject({ speakerId: ids[2], topic, startBy: Date.now() + 30_000, startedAt: null });
+    expect(s.stage).toMatchObject({ speakerId: ids[0], topic, startBy: Date.now() + 30_000, startedAt: null });
     expect(drawTopic).toHaveBeenCalledOnce();
-    expect(s.queue).toEqual(ids.slice(0, 2));
+    expect(s.queue).toEqual(ids.slice(1));
     expect(s.voiceFloor).not.toBe('speaker');
   });
 
@@ -276,6 +276,25 @@ describe('#26 시작 기한', () => {
 });
 
 describe('라이브 방장', () => {
+  it('산타는 방장부터 입장 순서로 호명하고 빈 방에 새로 입장하면 다시 대기한다', () => {
+    const room = makeRoom({ random: () => 0.99 });
+    const ids = joinMany(room, 3);
+    expect(room.hostCommand(ids[0]!, { type: 'start_round' }).ok).toBe(true);
+    for (const [index, id] of ids.entries()) {
+      expect(room.stage?.speakerId).toBe(id);
+      expect(room.snapshot().queue).toEqual(ids.slice(index + 1));
+      expect(room.snapshot().santa?.text).toContain(room.member(id)!.nickname);
+      expect(room.startSpeech(id, room.turn).ok).toBe(true);
+      expect(room.endSpeech(id, room.turn).ok).toBe(true);
+      vi.advanceTimersByTime(10_000);
+    }
+    expect(room.phase).toBe('finale');
+    ids.forEach((id, i) => room.disconnect(id, 'c' + i));
+    const [newLeader] = joinMany(room, 1, 'new');
+    expect(room.phase).toBe('lobby');
+    expect(room.members().map((m) => m.id)).toEqual([newLeader]);
+  });
+
   it('첫 입장자가 시작해도 두 사람 모두 발표하고 관객만 공감할 수 있다', () => {
     const room = makeRoom();
     const [a, b] = joinMany(room, 2);

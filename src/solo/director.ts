@@ -103,6 +103,8 @@ export class SoloDirector implements SoloDriver {
     this.#lastPhase = state.phase;
     switch (state.phase) {
       case 'lobby':
+        // 라이브에서는 한 명일 때도 자동 시작하지 않고 방장의 시작 명령을 기다린다.
+        if (room.mode === 'live') return;
         // 산타 오프닝이 끝나면 카드 쓸 시간을 준 뒤 운영자 대신 회차를 시작한다
         if (!this.#startScheduled && user && state.voiceFloor === null) {
           this.#startScheduled = true;
