@@ -255,3 +255,100 @@ describe('#3 앱 연결', () => {
     }
   });
 });
+
+describe('#26 현재 순번 토큰', () => {
+  it('호명되면 그 사람에게 새 turn이 찍힌 듣기 전용 토큰이 온다', async () => {
+    const { api } = fakeApi();
+    const { room, voice, sent, host } = setup(api);
+    for (let i = 0; i < 2; i++) room.join({ connectionId: `c${i}` });
+    room.hostCommand(host, { type: 'start_round' });
+    const called = room.stage!.speakerId;
+    await voice.settled();
+    expect(sent.at(-1)).toMatchObject({ to: called, token: { canPublish: false, turn: 1 } });
+  });
+
+  it('발언권이 바뀌면 이전 발표자의 토큰도 현재 turn으로 바뀌고, 새 발표자는 현재 turn 발행 토큰을 받는다', async () => {
+    const { api } = fakeApi();
+    const { room, voice, sent, host } = setup(api);
+    const { speaker: first } = joinAndStart(room, host, 3);
+    room.hostCommand(host, { type: 'next', turn: 1 });
+    const second = room.stage!.speakerId;
+    room.startSpeech(second, 2);
+    await voice.settled();
+    expect(sent.filter((s) => s.to === first).at(-1)!.token).toMatchObject({ canPublish: false, turn: 2 });
+    expect(sent.filter((s) => s.to === second).at(-1)!.token).toMatchObject({ canPublish: true, turn: 2 });
+  });
+
+  it('재접속하면 현재 turn 토큰이 오고, 발표 중인 본인이면 발행 토큰이다', async () => {
+    const { api } = fakeApi();
+    const { room, voice, sent, host } = setup(api);
+    const { speaker } = joinAndStart(room, host, 2);
+    const audience = room.members().find((m) => !m.isHost && m.id !== speaker)!;
+    room.disconnect(audience.id, audience.connectionId!);
+    room.join({ connectionId: 'back', sessionToken: audience.sessionToken });
+    // 이전 연결이 살아 있는 채로 발표자가 새 연결로 들어온 경우
+    room.join({ connectionId: 'speaker-2', sessionToken: room.member(speaker)!.sessionToken });
+    await voice.settled();
+    expect(sent.filter((s) => s.to === audience.id).at(-1)!.token).toMatchObject({ canPublish: false, turn: 1 });
+    expect(sent.filter((s) => s.to === speaker).at(-1)!.token).toMatchObject({ canPublish: true, turn: 1 });
+  });
+
+  it('LiveKit identity는 PublicParticipant.id와 같다', async () => {
+    const { api, calls } = fakeApi();
+    const { room, voice, sent, host } = setup(api);
+    const { speaker } = joinAndStart(room, host, 3);
+    await voice.settled();
+    const ids = new Set(room.snapshot().participants.map((p) => p.id));
+    for (const s of sent) {
+      expect(claims(s.token.token).sub).toBe(s.to);
+      expect(ids.has(s.to)).toBe(true);
+    }
+    expect(calls).toEqual([`update ${speaker} publish=true`]);
+    expect(ids.has(speaker)).toBe(true);
+  });
+});
+
+describe('#26 소켓 연결 종료와 토큰 전달', () => {
+  it('voice:token은 본인 소켓에만 가고, 발표자 소켓이 끊기면 발행 권한을 회수한다', async () => {
+    vi.useRealTimers();
+    const { api, calls } = fakeApi();
+    const app = await startApp({ livekit: LK }, { livekitApi: api });
+    const room = app.rooms.live;
+    room.settings.santaMsPerChar = 0;
+    room.settings.santaMinMs = 0;
+    const host = await connectClient(app.url);
+    const a = await connectClient(app.url);
+    const b = await connectClient(app.url);
+    const got = new Map<string, VoiceToken[]>();
+    for (const [name, c] of [['host', host], ['a', a], ['b', b]] as const) {
+      got.set(name, []);
+      c.on('voice:token', (t) => got.get(name)!.push(t));
+    }
+    try {
+      await host.emitWithAck('room:join', { mode: 'live', roomCode: 'XMAS', operatorKey: 'santa-key' });
+      const ja = await a.emitWithAck('room:join', { mode: 'live', roomCode: 'XMAS' });
+      const jb = await b.emitWithAck('room:join', { mode: 'live', roomCode: 'XMAS' });
+      if (!ja.ok || !jb.ok) throw new Error();
+      await host.emitWithAck('host:command', { type: 'start_round' });
+      const speaker = room.stage!.speakerId;
+      const [speakerSocket, speakerName] = speaker === ja.data.participantId ? [a, 'a'] : [b, 'b'];
+      const otherName = speakerName === 'a' ? 'b' : 'a';
+      expect((await speakerSocket.emitWithAck('speech:start', { turn: room.turn })).ok).toBe(true);
+      await vi.waitFor(() => expect(got.get(speakerName)!.some((t) => t.canPublish)).toBe(true));
+
+      // 발행 토큰은 발표자 소켓에만
+      expect(got.get(otherName)!.every((t) => !t.canPublish)).toBe(true);
+      expect(got.get('host')!.every((t) => !t.canPublish)).toBe(true);
+      for (const t of got.get(otherName)!) expect(claims(t.token).sub).not.toBe(speaker);
+
+      speakerSocket.close();
+      await vi.waitFor(() => expect(calls).toContain(`update ${speaker} publish=false`));
+      expect(room.floorHolder).toBeNull();
+    } finally {
+      host.close();
+      a.close();
+      b.close();
+      await app.http.close();
+    }
+  });
+});

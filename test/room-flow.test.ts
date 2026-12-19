@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { TopicCard } from '../src/contract.js';
 import { content } from '../src/content/index.js';
-import { Room } from '../src/room/room.js';
+import { Room, SANTA_TIMING } from '../src/room/room.js';
+import { drawTopic } from '../src/topics/draw.js';
 import { joinMany, makeRoom, sequenceRandom } from './helpers.js';
 
 beforeEach(() => vi.useFakeTimers());
@@ -213,5 +214,63 @@ describe('#2 회차 상태 머신', () => {
     expect(state.participants.map((p) => p.id)).not.toContain(c);
     room.hostCommand(h, { type: 'start_round' });
     expect([room.stage!.speakerId, ...room.snapshot().queue].sort()).toEqual([a, b].sort());
+  });
+});
+
+describe('#26 시작 기한', () => {
+  it('기한이 지난 speech:start와 다시 뽑기는 타이머가 돌기 전이라도 거부한다', () => {
+    const room = makeRoom();
+    const h = host(room);
+    joinMany(room, 2);
+    room.hostCommand(h, { type: 'start_round' });
+    const s = room.stage!.speakerId;
+    // 시계만 기한으로 옮기고 타이머는 돌리지 않는다
+    vi.setSystemTime(room.stage!.startBy!);
+    expect(room.startSpeech(s, 1)).toEqual({ ok: false, error: 'stale_turn' });
+    expect(room.redrawTopic(s, 1)).toEqual({ ok: false, error: 'stale_turn' });
+    expect(room.phase).toBe('calling');
+  });
+
+  it('산타의 호명·주제 안내가 끝난 뒤에도 발표자에게 30초가 온전히 남는다', () => {
+    const room = makeRoom({ settings: { ...SANTA_TIMING } });
+    const h = host(room);
+    joinMany(room, 2);
+    vi.advanceTimersByTime(120_000);
+    room.hostCommand(h, { type: 'start_round' });
+    const s = room.stage!.speakerId;
+    const startBy = room.stage!.startBy!;
+    expect(room.voiceFloor).toBe('santa');
+    expect(startBy - Date.now()).toBeGreaterThan(30_000);
+
+    while (room.voiceFloor === 'santa') vi.advanceTimersToNextTimer();
+    expect(startBy - Date.now()).toBe(30_000);
+    vi.advanceTimersByTime(29_999);
+    expect(room.startSpeech(s, 1).ok).toBe(true);
+  });
+
+  it('다시 뽑기 안내도 발표자에게 남은 시간을 줄이지 않는다', () => {
+    const room = new Room({
+      id: 't',
+      mode: 'live',
+      roomCode: 'XMAS',
+      content,
+      settings: { ...SANTA_TIMING },
+      drawTopic: (used) => drawTopic(content.topics, used, Math.random),
+    });
+    const h = host(room);
+    joinMany(room, 2);
+    vi.advanceTimersByTime(120_000);
+    room.hostCommand(h, { type: 'start_round' });
+    const s = room.stage!.speakerId;
+    const santaFloor = () => room.voiceFloor === 'santa';
+    while (santaFloor()) vi.advanceTimersToNextTimer();
+    vi.advanceTimersByTime(10_000);
+
+    expect(room.redrawTopic(s, 1).ok).toBe(true);
+    expect(santaFloor()).toBe(true);
+    while (santaFloor()) vi.advanceTimersToNextTimer();
+    expect(room.stage!.startBy! - Date.now()).toBe(20_000);
+    vi.advanceTimersByTime(20_000);
+    expect(room.turn).toBe(2);
   });
 });

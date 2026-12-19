@@ -64,3 +64,40 @@ describe('#1 방 입장과 랜덤 별명', () => {
     expect(room.snapshot().rev).toBe(2);
   });
 });
+
+describe('#26 운영자와 정원', () => {
+  it('운영자는 5명 정원에 들어가지 않는다', () => {
+    const room = makeRoom();
+    joinMany(room, 5);
+    expect(room.join({ connectionId: 'host', isHost: true }).ok).toBe(true);
+    expect(room.join({ connectionId: 'sixth' })).toEqual({ ok: false, error: 'room_full' });
+
+    const other = makeRoom();
+    expect(other.join({ connectionId: 'host', isHost: true }).ok).toBe(true);
+    expect(joinMany(other, 5)).toHaveLength(5);
+  });
+
+  it('정원이 찬 방에도 운영자는 키를 가지고 재접속할 수 있다', () => {
+    const room = makeRoom();
+    const h = room.join({ connectionId: 'host', isHost: true });
+    if (!h.ok) throw new Error();
+    joinMany(room, 5);
+    room.disconnect(h.data.participantId, 'host');
+    const back = room.join({ connectionId: 'host2', sessionToken: h.data.sessionToken });
+    expect(back.ok).toBe(true);
+  });
+
+  it('운영자로 올리면 발표 순서에서 빠지고 정원 자리가 빈다', () => {
+    const room = makeRoom();
+    const h = room.join({ connectionId: 'host', isHost: true });
+    if (!h.ok) throw new Error();
+    const ids = joinMany(room, 5);
+    room.hostCommand(h.data.participantId, { type: 'start_round' });
+    const waiting = room.snapshot().queue[0]!;
+    expect(room.promoteHost(waiting).ok).toBe(true);
+    expect(room.snapshot().queue).not.toContain(waiting);
+    expect(room.snapshot().participants.find((p) => p.id === waiting)?.isHost).toBe(true);
+    expect(room.join({ connectionId: 'late' }).ok).toBe(true);
+    expect(ids).toContain(waiting);
+  });
+});

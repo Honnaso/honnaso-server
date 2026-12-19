@@ -31,7 +31,7 @@ export interface LiveKitVoiceInit {
 
 /**
  * LiveKit 송출 권한 (D-11, #3).
- * - 입장·재접속: 듣기 전용 토큰(canPublish false, canPublishData false)
+ * - 입장·재접속·호명: 현재 순번의 토큰. 듣기 전용(canPublish false, canPublishData false), 발표 중인 본인이면 발행용
  * - grant: 그 사람만 updateParticipant로 canPublish true, 발행 토큰을 본인에게
  * - revoke: canPublish false (LiveKit이 트랙을 내림). 실패하면 removeParticipant로 내보내고 이전 토큰을 무효화
  * 모든 LiveKit 호출은 한 줄로 세워 회수가 끝난 뒤에만 다음 grant가 나간다.
@@ -45,6 +45,8 @@ export class LiveKitVoice implements VoiceGate {
   #chain: Promise<void> = Promise.resolve();
   /** 지금 발행 권한을 가진 사람 */
   #holder: { id: ParticipantId; turn: number } | null = null;
+  /** 방의 현재 순번. 듣기 전용 토큰에는 늘 이 값을 찍는다 (#26) */
+  #turn = 0;
 
   constructor(init: LiveKitVoiceInit) {
     this.#config = init.config;
@@ -53,16 +55,18 @@ export class LiveKitVoice implements VoiceGate {
     this.#log = init.log;
   }
 
-  join(_roomId: string, participantId: ParticipantId, turn: number): void {
-    this.#enqueue(`입장 토큰 (turn ${turn})`, async () => {
+  refresh(_roomId: string, participantId: ParticipantId, turn: number): void {
+    this.#see(turn);
+    this.#enqueue(`토큰 (turn ${turn})`, async () => {
       // 발표 중인 사람이 다른 연결로 다시 들어오면 발행 토큰을 준다
       const holder = this.#holder;
-      const canPublish = holder?.id === participantId;
-      await this.#sendToken(participantId, canPublish ? holder.turn : turn, canPublish);
+      if (holder?.id === participantId) await this.#sendToken(participantId, holder.turn, true);
+      else await this.#sendToken(participantId, this.#turn, false);
     });
   }
 
   grant(_roomId: string, participantId: ParticipantId, turn: number): void {
+    this.#see(turn);
     this.#holder = { id: participantId, turn };
     this.#enqueue(`발행 권한 부여 (turn ${turn})`, async () => {
       try {
@@ -76,6 +80,7 @@ export class LiveKitVoice implements VoiceGate {
   }
 
   revoke(_roomId: string, participantId: ParticipantId, turn: number): void {
+    this.#see(turn);
     if (this.#holder?.id === participantId && this.#holder.turn === turn) this.#holder = null;
     this.#enqueue(`발행 권한 회수 (turn ${turn})`, async () => {
       try {
@@ -91,14 +96,18 @@ export class LiveKitVoice implements VoiceGate {
           this.#log(`LiveKit 발행 권한 회수 실패 (turn ${turn})`);
         }
       }
-      // 손에 남은 발행 토큰을 듣기 전용으로 바꾼다
-      await this.#sendToken(participantId, turn, false);
+      // 손에 남은 발행 토큰을 듣기 전용으로 바꾼다. 그사이 다음 호명이 있었으면 그 순번으로 찍힌다
+      await this.#sendToken(participantId, this.#turn, false);
     });
   }
 
   /** 줄 선 LiveKit 호출이 모두 끝날 때 (테스트용) */
   settled(): Promise<void> {
     return this.#chain;
+  }
+
+  #see(turn: number): void {
+    if (turn > this.#turn) this.#turn = turn;
   }
 
   #setPublish(identity: ParticipantId, canPublish: boolean): Promise<unknown> {
