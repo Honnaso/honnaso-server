@@ -384,6 +384,23 @@ export class Room {
     return okNull;
   }
 
+  /** 주제 다시 뽑기. 수락 후 발표 시작 전에 한 번 (4-8, D-12) */
+  redrawTopic(id: ParticipantId, turn: number): Ack {
+    const check = this.#checkCalled(id, turn);
+    if (check) return check;
+    const stage = this.#round.stage!;
+    if (!stage.accepted) return fail('wrong_phase');
+    if (stage.topicRedrawn) return fail('duplicate');
+    const next = this.#drawTopic(this.#round.usedTopicIds);
+    if (next) {
+      stage.topic = next;
+      this.#round.usedTopicIds.add(next.id);
+    }
+    stage.topicRedrawn = true;
+    this.changed();
+    return okNull;
+  }
+
   /** 호명 패스. 다음 사람으로 넘어간다 */
   passCall(id: ParticipantId, turn: number): Ack {
     const check = this.#checkCalled(id, turn);
