@@ -5,37 +5,552 @@
  * 상태 머신 안에 특별한 분기를 두지 않고, 사람 참가자와 같은 공개 메서드를 호출해
  * 같은 검증을 거치도록 바깥(src/solo)에서 주입한다.
  *
- * 상태 전이(#2), 발언권(#3), 타이머(#4), 주제(#5), 공감(#6), 카드(#7)는 각 이슈에서 채운다.
+ * 공개 메서드는 Ack를 돌려주고, 상태가 바뀌면 output.changed()로 알린다.
  * 원음, 변조음, 사연, 채팅, 카드 본문은 이 객체의 메모리에만 두고 로그로 남기지 않는다.
  */
-export type RoomKind = 'live' | 'solo';
+import { randomUUID } from 'node:crypto';
+import type { Content } from '../content/index.js';
+import {
+  LIMITS,
+  type Ack,
+  type ErrorCode,
+  type HostCommand,
+  type ParticipantId,
+  type Phase,
+  type PublicParticipant,
+  type PublicState,
+  type RoomMode,
+  type RoundResult,
+  type SantaLine,
+  type SelfState,
+  type ServerToClientEvents,
+  type Stage,
+  type TopicCard,
+  type VoiceFloor,
+} from '../contract.js';
+import { pick, pickCharacter, pickNickname, type Random } from './identity.js';
+
+export interface RoomSettings {
+  /** 4-1 최대 접속 인원 */
+  maxParticipants: number;
+  /** 4-1 대기열 최대 인원 */
+  maxQueue: number;
+  /** 호명 무응답 대기 (D-09) */
+  callTimeoutMs: number;
+  /** 발표 종료 후 공감 구간 (4-3, D-12) */
+  empathyWindowMs: number;
+}
+
+export const DEFAULT_ROOM_SETTINGS: RoomSettings = {
+  maxParticipants: LIMITS.maxParticipants,
+  maxQueue: LIMITS.maxQueue,
+  callTimeoutMs: 15_000,
+  empathyWindowMs: 10_000,
+};
+
+type EventArgs<E extends keyof ServerToClientEvents> = Parameters<ServerToClientEvents[E]>;
+
+/** 방이 바깥(Socket.IO)으로 내보내는 출구. 테스트에서는 기록용 구현을 넣는다. */
+export interface RoomOutput {
+  /** 상태가 바뀜. 방 전체에 스냅샷, 각 참가자에게 self 상태를 보낸다 */
+  changed(room: Room): void;
+  /** 한 참가자에게만 */
+  send<E extends keyof ServerToClientEvents>(room: Room, to: ParticipantId, event: E, ...args: EventArgs<E>): void;
+  /** 방 전체에 일회성 이벤트 */
+  broadcast<E extends keyof ServerToClientEvents>(room: Room, event: E, ...args: EventArgs<E>): void;
+}
+
+export const silentOutput: RoomOutput = {
+  changed() {},
+  send() {},
+  broadcast() {},
+};
 
 export interface RoomInit {
   id: string;
-  kind: RoomKind;
+  mode: RoomMode;
+  /** 라이브 방 코드 (ROOM_CODE). 체험 방은 null */
+  roomCode: string | null;
+  content: Content;
+  settings?: Partial<RoomSettings>;
+  output?: RoomOutput;
+  random?: Random;
+  /** 호명 수락 직후 주제를 뽑는다. usedIds는 이번 회차에 이미 나온 주제 (4-8, #5) */
+  drawTopic?: (usedIds: ReadonlySet<string>) => TopicCard | null;
+}
+
+/** 발표가 끝나는 이유. 모두 같은 회수 절차를 쓴다 (4-2) */
+export type SpeechEndReason = 'done' | 'time_up' | 'disconnected' | 'forced' | 'interrupted';
+
+export interface Member {
+  id: ParticipantId;
+  nickname: string;
+  character: string;
+  isHost: boolean;
+  isExample: boolean;
+  sessionToken: string;
+  /** 연결 식별자(socket id). 끊겼으면 null */
+  connectionId: string | null;
+}
+
+export interface JoinOptions {
+  connectionId: string;
+  sessionToken?: string;
+  isHost?: boolean;
+  isExample?: boolean;
+}
+
+/** 회차 하나의 데이터. 새 회차에는 넘기지 않는다 (3절) */
+interface Round {
+  phase: Phase;
+  queue: ParticipantId[];
+  /** 발표를 마친 사람 (중단 포함). 같은 회차에 다시 신청할 수 없다 */
+  spoken: Set<ParticipantId>;
+  /** 발표 시작까지 간 사람 중 잠깐만요로 중단된 사람 (4-6) */
+  interrupted: Set<ParticipantId>;
+  usedTopicIds: Set<string>;
+  stage: Stage | null;
+  result: RoundResult | null;
+}
+
+const ok = <T>(data: T): Ack<T> => ({ ok: true, data });
+const okNull: Ack = { ok: true, data: null };
+export const fail = (error: ErrorCode): { ok: false; error: ErrorCode } => ({ ok: false, error });
+
+function newRound(): Round {
+  return {
+    phase: 'lobby',
+    queue: [],
+    spoken: new Set(),
+    interrupted: new Set(),
+    usedTopicIds: new Set(),
+    stage: null,
+    result: null,
+  };
+}
+
+function emptyStage(speakerId: ParticipantId, respondBy: number): Stage {
+  return {
+    speakerId,
+    accepted: false,
+    topic: null,
+    topicRedrawn: false,
+    respondBy,
+    startedAt: null,
+    endsAt: null,
+    encoreCount: 0,
+    encoreDeclined: false,
+    empathyClosesAt: null,
+  };
 }
 
 export class Room {
   readonly id: string;
-  readonly kind: RoomKind;
+  readonly mode: RoomMode;
+  readonly roomCode: string | null;
   /** Socket.IO 방 이름. 이 방의 스냅샷은 이 채널로만 보낸다. */
   readonly channel: string;
-  readonly createdAt: number;
+  readonly settings: RoomSettings;
+  readonly content: Content;
+  protected readonly random: Random;
+  #output: RoomOutput;
+  #members = new Map<ParticipantId, Member>();
+  #round: Round = newRound();
+  #turn = 0;
+  #rev = 0;
+  #voiceFloor: VoiceFloor = null;
+  #santa: SantaLine | null = null;
   #disposed = false;
+  #timer: ReturnType<typeof setTimeout> | null = null;
+  readonly #drawTopic: (usedIds: ReadonlySet<string>) => TopicCard | null;
 
   constructor(init: RoomInit) {
     this.id = init.id;
-    this.kind = init.kind;
-    this.channel = init.kind === 'live' ? 'live' : `solo:${init.id}`;
-    this.createdAt = Date.now();
+    this.mode = init.mode;
+    this.roomCode = init.roomCode;
+    this.channel = init.mode === 'live' ? 'live' : `solo:${init.id}`;
+    this.content = init.content;
+    this.settings = { ...DEFAULT_ROOM_SETTINGS, ...init.settings };
+    this.#output = init.output ?? silentOutput;
+    this.random = init.random ?? Math.random;
+    this.#drawTopic = init.drawTopic ?? (() => null);
   }
+
+  // ─── 조회 ───────────────────────────────────────────────────────────
 
   get disposed(): boolean {
     return this.#disposed;
   }
 
-  /** 방을 버릴 때 호출한다. 이후 이슈에서 타이머와 진행 중인 LLM/TTS 요청을 여기서 정리한다. */
+  get phase(): Phase {
+    return this.#round.phase;
+  }
+
+  get turn(): number {
+    return this.#turn;
+  }
+
+  get stage(): Readonly<Stage> | null {
+    return this.#round.stage;
+  }
+
+  get queue(): readonly ParticipantId[] {
+    return this.#round.queue;
+  }
+
+  get voiceFloor(): VoiceFloor {
+    return this.#voiceFloor;
+  }
+
+  /** 이번 회차에 발표를 마친 사람 (중단 포함) */
+  hasSpoken(id: ParticipantId): boolean {
+    return this.#round.spoken.has(id);
+  }
+
+  member(id: ParticipantId): Member | undefined {
+    return this.#members.get(id);
+  }
+
+  members(): Member[] {
+    return [...this.#members.values()];
+  }
+
+  connectedCount(): number {
+    return this.members().filter((m) => m.connectionId !== null).length;
+  }
+
+  snapshot(): PublicState {
+    const r = this.#round;
+    return {
+      rev: this.#rev,
+      serverTime: Date.now(),
+      mode: this.mode,
+      roomCode: this.roomCode,
+      phase: r.phase,
+      turn: this.#turn,
+      voiceFloor: this.#voiceFloor,
+      participants: this.members().map(toPublic),
+      queue: [...r.queue],
+      stage: r.stage ? { ...r.stage } : null,
+      santa: this.#santa ? { ...this.#santa } : null,
+      result: r.result ? { winners: r.result.winners.map((w) => ({ ...w })), cardCount: r.result.cardCount } : null,
+    };
+  }
+
+  selfState(id: ParticipantId): SelfState | undefined {
+    const m = this.#members.get(id);
+    if (!m) return undefined;
+    return {
+      participantId: m.id,
+      sessionToken: m.sessionToken,
+      cardSubmitted: false,
+      empathyGivenTo: [],
+      encoreRequested: false,
+      stopRequested: false,
+    };
+  }
+
+  // ─── 입장 (#1) ──────────────────────────────────────────────────────
+
+  /**
+   * 입장 또는 재접속. 접속 중인 사람이 최대 인원이면 거부한다 (4-1).
+   * 새 참가자는 랜덤 별명과 캐릭터를 받고 관객으로 시작한다. 마이크 권한은 없다.
+   */
+  join(opts: JoinOptions): Ack<SelfState> {
+    if (this.#disposed) return fail('wrong_phase');
+    const existing = opts.sessionToken ? this.#findBySession(opts.sessionToken) : undefined;
+
+    if (existing) {
+      if (existing.connectionId === null && this.connectedCount() >= this.settings.maxParticipants) {
+        return fail('room_full');
+      }
+      existing.connectionId = opts.connectionId;
+      if (opts.isHost) existing.isHost = true;
+      this.changed();
+      return ok(this.selfState(existing.id)!);
+    }
+
+    if (this.connectedCount() >= this.settings.maxParticipants) return fail('room_full');
+
+    const members = this.members();
+    const member: Member = {
+      id: randomUUID(),
+      nickname: pickNickname(this.content.nicknames, new Set(members.map((m) => m.nickname)), this.random),
+      character: pickCharacter(this.content.characters, new Set(members.map((m) => m.character)), this.random),
+      isHost: opts.isHost ?? false,
+      isExample: opts.isExample ?? false,
+      sessionToken: randomUUID(),
+      connectionId: opts.connectionId,
+    };
+    this.#members.set(member.id, member);
+    this.changed();
+    return ok(this.selfState(member.id)!);
+  }
+
+  /**
+   * 연결 끊김. 같은 참가자가 다른 연결로 이미 재접속했으면 무시한다.
+   * 호명된 사람이 끊기면 다음 사람으로, 발표자가 끊기면 즉시 발언권을 회수한다 (D-25).
+   */
+  disconnect(id: ParticipantId, connectionId: string): void {
+    const m = this.#members.get(id);
+    if (!m || m.connectionId !== connectionId) return;
+    m.connectionId = null;
+    const stage = this.#round.stage;
+    if (stage?.speakerId === id) {
+      if (this.#round.phase === 'calling') return this.#advance();
+      if (this.#round.phase === 'speaking') return this.finishSpeech('disconnected');
+    }
+    this.changed();
+  }
+
+  /** 요청을 보낸 연결이 그 참가자의 현재 연결인지 */
+  isCurrentConnection(id: ParticipantId, connectionId: string): boolean {
+    return this.#members.get(id)?.connectionId === connectionId;
+  }
+
+  // ─── 회차 흐름 (#2) ─────────────────────────────────────────────────
+  // lobby → calling → speaking → empathy → (다음 calling | finale) → ended
+
+  /** 발표 신청. 대기열은 최대 5명, 이미 발표한 사람은 다시 신청할 수 없다 */
+  apply(id: ParticipantId): Ack {
+    const r = this.#round;
+    if (!this.#members.has(id)) return fail('not_joined');
+    if (r.phase === 'finale' || r.phase === 'ended') return fail('wrong_phase');
+    if (r.queue.includes(id) || r.spoken.has(id) || r.stage?.speakerId === id) return fail('duplicate');
+    if (r.queue.length >= this.settings.maxQueue) return fail('queue_full');
+    r.queue.push(id);
+    this.changed();
+    return okNull;
+  }
+
+  /** 회차 시작: lobby에서 첫 호명으로 (D-01). 권한 확인은 hostCommand가 한다 */
+  startRound(): Ack {
+    if (this.#round.phase !== 'lobby') return fail('wrong_phase');
+    if (this.#candidates().length === 0) return fail('wrong_phase');
+    this.#callNext();
+    return okNull;
+  }
+
+  /** 방 열기: 새 회차를 lobby로 준비한다. 공감·카드·대기열은 넘기지 않고 끊긴 참가자는 정리한다 (3절, D-16) */
+  openRound(): Ack {
+    this.#clearTimer();
+    this.#round = newRound();
+    this.#voiceFloor = null;
+    this.#santa = null;
+    for (const m of this.members()) if (m.connectionId === null) this.#members.delete(m.id);
+    this.onRoundReset();
+    this.changed();
+    return okNull;
+  }
+
+  /** 회차 종료 */
+  endRound(): Ack {
+    if (this.#round.phase === 'ended') return fail('wrong_phase');
+    if (this.#round.phase === 'speaking') this.revokeFloor();
+    this.#clearTimer();
+    this.#round.stage = null;
+    this.#round.phase = 'ended';
+    this.changed();
+    return okNull;
+  }
+
+  /** 호명 수락. 주제를 뽑고 발표자가 시작을 누를 때까지 기다린다 */
+  acceptCall(id: ParticipantId, turn: number): Ack {
+    const check = this.#checkCalled(id, turn);
+    if (check) return check;
+    const stage = this.#round.stage!;
+    if (stage.accepted) return fail('duplicate');
+    this.#clearTimer();
+    stage.accepted = true;
+    stage.respondBy = null;
+    stage.topic = this.#drawTopic(this.#round.usedTopicIds);
+    if (stage.topic) this.#round.usedTopicIds.add(stage.topic.id);
+    this.changed();
+    return okNull;
+  }
+
+  /** 호명 패스. 다음 사람으로 넘어간다 */
+  passCall(id: ParticipantId, turn: number): Ack {
+    const check = this.#checkCalled(id, turn);
+    if (check) return check;
+    if (this.#round.stage!.accepted) return fail('wrong_phase');
+    this.#advance();
+    return okNull;
+  }
+
+  /** 운영자 명령 (4-10). 운영자가 아니면 거부한다 */
+  hostCommand(id: ParticipantId, cmd: HostCommand): Ack {
+    const m = this.#members.get(id);
+    if (!m) return fail('not_joined');
+    if (!m.isHost) return fail('not_allowed');
+    switch (cmd.type) {
+      case 'open_room':
+        return this.openRound();
+      case 'start_round':
+        return this.startRound();
+      case 'end_round':
+        return this.endRound();
+      default:
+        return fail('wrong_phase');
+    }
+  }
+
+  /** 발표 시작. 호명을 수락한 발표자 본인만 */
+  startSpeech(id: ParticipantId, turn: number): Ack {
+    const check = this.#checkCalled(id, turn);
+    if (check) return check;
+    const stage = this.#round.stage!;
+    if (!stage.accepted) return fail('wrong_phase');
+    stage.startedAt = Date.now();
+    this.#round.phase = 'speaking';
+    this.grantFloor();
+    this.onSpeechStarted();
+    this.changed();
+    return okNull;
+  }
+
+  /** 발표 종료. 발표자 본인이 언제든 */
+  endSpeech(id: ParticipantId, turn: number): Ack {
+    if (!this.#members.has(id)) return fail('not_joined');
+    if (turn !== this.#turn) return fail('stale_turn');
+    if (this.#round.phase !== 'speaking') return fail('wrong_phase');
+    if (this.#round.stage?.speakerId !== id) return fail('not_allowed');
+    this.finishSpeech('done');
+    return okNull;
+  }
+
+  /**
+   * 발언권 회수와 발표 종료. 종료·시간 초과·끊김·강제 종료·중단이 모두 이 절차를 쓴다 (4-2).
+   * 중단이 아니면 공감 구간으로, 중단이면 바로 다음 순서로 간다 (3절).
+   */
+  protected finishSpeech(reason: SpeechEndReason): void {
+    const r = this.#round;
+    if (r.phase !== 'speaking' || !r.stage) return;
+    this.revokeFloor();
+    this.#clearTimer();
+    r.spoken.add(r.stage.speakerId);
+    if (reason === 'interrupted') {
+      r.interrupted.add(r.stage.speakerId);
+      return this.#advance();
+    }
+    r.phase = 'empathy';
+    r.stage.empathyClosesAt = Date.now() + this.settings.empathyWindowMs;
+    const turn = this.#turn;
+    this.#setTimer(this.settings.empathyWindowMs, () => {
+      if (this.#turn === turn && this.#round.phase === 'empathy') this.#advance();
+    });
+    this.changed();
+  }
+
+  /** 발언권 부여. #3에서 음성 송출 권한을 붙인다 */
+  protected grantFloor(): void {
+    this.#voiceFloor = 'speaker';
+  }
+
+  /** 발언권 회수. #3에서 음성 송출 권한 회수를 붙인다 */
+  protected revokeFloor(): void {
+    if (this.#voiceFloor === 'speaker') this.#voiceFloor = null;
+  }
+
+  /** 발표 시작 직후 (타이머 등) */
+  protected onSpeechStarted(): void {}
+
+  /** 새 회차 준비 직후 */
+  protected onRoundReset(): void {}
+
+  /** 마무리 결과. 공감 집계(#6)와 카드(#7)가 채운다 */
+  protected computeResult(): RoundResult {
+    return { winners: [], cardCount: 1 };
+  }
+
+  /** 다음 호명 또는 발표 마감 */
+  #advance(): void {
+    this.#clearTimer();
+    this.#round.stage = null;
+    this.#callNext();
+  }
+
+  /** 접속 중인 신청자 */
+  #candidates(): ParticipantId[] {
+    return this.#round.queue.filter((id) => this.#members.get(id)?.connectionId != null);
+  }
+
+  /** 신청자 중 랜덤으로 호명한다 (D-01). 없으면 마무리로 */
+  #callNext(): void {
+    const candidates = this.#candidates();
+    if (candidates.length === 0) return this.#enterFinale();
+    const speakerId = pick(candidates, this.random);
+    const r = this.#round;
+    r.queue = r.queue.filter((id) => id !== speakerId);
+    this.#turn += 1;
+    r.phase = 'calling';
+    r.stage = emptyStage(speakerId, Date.now() + this.settings.callTimeoutMs);
+    const turn = this.#turn;
+    this.#setTimer(this.settings.callTimeoutMs, () => {
+      const stage = this.#round.stage;
+      if (this.#turn === turn && this.#round.phase === 'calling' && stage && !stage.accepted) this.#advance();
+    });
+    this.changed();
+  }
+
+  #enterFinale(): void {
+    this.#clearTimer();
+    const r = this.#round;
+    r.stage = null;
+    r.phase = 'finale';
+    r.result = this.computeResult();
+    this.changed();
+  }
+
+  #checkCalled(id: ParticipantId, turn: number): Ack | null {
+    if (!this.#members.has(id)) return fail('not_joined');
+    if (turn !== this.#turn) return fail('stale_turn');
+    if (this.#round.phase !== 'calling') return fail('wrong_phase');
+    if (this.#round.stage?.speakerId !== id) return fail('not_allowed');
+    return null;
+  }
+
+  #setTimer(ms: number, fn: () => void): void {
+    this.#clearTimer();
+    this.#timer = setTimeout(() => {
+      this.#timer = null;
+      if (!this.#disposed) fn();
+    }, ms);
+  }
+
+  #clearTimer(): void {
+    if (this.#timer) clearTimeout(this.#timer);
+    this.#timer = null;
+  }
+
+  // ─── 내부 ───────────────────────────────────────────────────────────
+
+  protected changed(): void {
+    if (this.#disposed) return;
+    this.#rev += 1;
+    this.#output.changed(this);
+  }
+
+  #findBySession(token: string): Member | undefined {
+    return this.members().find((m) => m.sessionToken === token);
+  }
+
+  /** 방을 버릴 때 호출한다. 타이머와 진행 중인 요청을 정리한다. */
   dispose(): void {
+    this.#clearTimer();
     this.#disposed = true;
   }
 }
+
+function toPublic(m: Member): PublicParticipant {
+  return {
+    id: m.id,
+    nickname: m.nickname,
+    character: m.character,
+    isHost: m.isHost,
+    isExample: m.isExample,
+    connected: m.connectionId !== null,
+  };
+}
+
+export { okNull };

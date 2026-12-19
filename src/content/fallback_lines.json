@@ -1,0 +1,104 @@
+[
+  {
+    "intent": "welcome",
+    "when": "입장 직후",
+    "delivery": "voice",
+    "line": "메리 크리스마스! 혼자인 나를 소개하는 시간, 혼나소입니다. 저는 진행을 맡은 산타, 이 구역 당당한 솔로입니다."
+  },
+  {
+    "intent": "card_prompt",
+    "when": "카드 작성 안내",
+    "delivery": "voice",
+    "line": "먼저 오늘 이 방의 누군가에게 크리스마스 카드를 한 장 써 주세요. 주제는 나의 TMI! 쓰기 싫으면 건너뛰어도 괜찮아요."
+  },
+  {
+    "intent": "rules",
+    "when": "오프닝",
+    "delivery": "voice",
+    "line": "목소리는 변조되지만 이야기 속 단서로 알려질 수 있어요. 실명, 학교, 회사, 연락처는 빼 주세요."
+  },
+  {
+    "intent": "call_speaker",
+    "when": "호명 (고정 템플릿)",
+    "delivery": "voice",
+    "line": "{nickname} 씨, 나오세요."
+  },
+  {
+    "intent": "speaker_start",
+    "when": "발표 시작",
+    "delivery": "voice",
+    "line": "{nickname} 씨의 주제는 '{topic}'입니다. 마이크 켜 드릴게요."
+  },
+  {
+    "intent": "time_warning",
+    "when": "남은 시간 1분",
+    "delivery": "caption",
+    "line": "1분 남았습니다."
+  },
+  {
+    "intent": "extend",
+    "when": "앵콜 성립",
+    "delivery": "caption",
+    "line": "앵콜 요청이 모였네요! 1분 추가합니다."
+  },
+  {
+    "intent": "interrupt",
+    "when": "중단 성립",
+    "delivery": "voice",
+    "line": "잠시 쉬어가겠습니다. 다음 분을 모시겠습니다."
+  },
+  {
+    "intent": "time_up",
+    "when": "시간 종료",
+    "delivery": "voice",
+    "line": "시간이 다 되었습니다. 박수 부탁드립니다!"
+  },
+  {
+    "intent": "speaker_done",
+    "when": "발표 종료",
+    "delivery": "voice",
+    "line": "멋진 소개 감사합니다! 박수 부탁드립니다."
+  },
+  {
+    "intent": "speaker_pass",
+    "when": "패스",
+    "delivery": "voice",
+    "line": "좋아요, 다음 분을 모시겠습니다."
+  },
+  {
+    "intent": "silence",
+    "when": "호명 무응답",
+    "delivery": "voice",
+    "line": "아직 준비 중이신가 봐요. 다음 분께 넘어갈게요."
+  },
+  {
+    "intent": "next_call",
+    "when": "다음 호명 전",
+    "delivery": "voice",
+    "line": "다음 소개를 들어볼까요?"
+  },
+  {
+    "intent": "reward_announce",
+    "when": "수상 발표",
+    "delivery": "voice",
+    "line": "오늘의 공감왕은 {nicknames}! 선물 박스를 열어 볼까요?"
+  },
+  {
+    "intent": "reward_none",
+    "when": "공감 없음",
+    "delivery": "voice",
+    "line": "오늘은 모두가 소개한 것만으로 주인공입니다."
+  },
+  {
+    "intent": "closing",
+    "when": "마지막",
+    "delivery": "voice",
+    "line": "오늘 함께한 당당한 솔로 여러분, 메리 크리스마스!"
+  },
+  {
+    "intent": "wait",
+    "when": "LLM 지연",
+    "delivery": "voice",
+    "line": "산타가 대본을 거꾸로 들었네요. 잠깐만요!"
+  }
+]

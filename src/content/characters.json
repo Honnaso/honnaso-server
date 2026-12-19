@@ -1,0 +1,42 @@
+[
+  {
+    "id": "snowman",
+    "name": "눈사람",
+    "emoji": "⛄"
+  },
+  {
+    "id": "rudolph",
+    "name": "루돌프",
+    "emoji": "🦌"
+  },
+  {
+    "id": "cookie",
+    "name": "쿠키맨",
+    "emoji": "🍪"
+  },
+  {
+    "id": "tree",
+    "name": "트리",
+    "emoji": "🎄"
+  },
+  {
+    "id": "sock",
+    "name": "양말",
+    "emoji": "🧦"
+  },
+  {
+    "id": "penguin",
+    "name": "펭귄",
+    "emoji": "🐧"
+  },
+  {
+    "id": "bell",
+    "name": "방울",
+    "emoji": "🔔"
+  },
+  {
+    "id": "star",
+    "name": "별",
+    "emoji": "⭐"
+  }
+]
