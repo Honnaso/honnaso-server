@@ -29,6 +29,7 @@ import {
   type TopicCard,
   type VoiceFloor,
 } from '../contract.js';
+import { noVoice, type VoiceGate } from '../voice/gate.js';
 import { pick, pickCharacter, pickNickname, type Random } from './identity.js';
 
 export interface RoomSettings {
@@ -84,6 +85,8 @@ export interface RoomInit {
   random?: Random;
   /** 호명 수락 직후 주제를 뽑는다. usedIds는 이번 회차에 이미 나온 주제 (4-8, #5) */
   drawTopic?: (usedIds: ReadonlySet<string>) => TopicCard | null;
+  /** 음성 송출 권한 (#3). 기본은 송출 없음 */
+  voice?: VoiceGate;
 }
 
 /** 발표가 끝나는 이유. 모두 같은 회수 절차를 쓴다 (4-2) */
@@ -176,6 +179,9 @@ export class Room {
   #warningTimer: ReturnType<typeof setTimeout> | null = null;
   #santaSeq = 0;
   readonly #drawTopic: (usedIds: ReadonlySet<string>) => TopicCard | null;
+  readonly #voice: VoiceGate;
+  /** 지금 발언권을 가진 사람. 한 번에 한 명뿐이다 (4-2) */
+  #floorHolder: { id: ParticipantId; turn: number } | null = null;
 
   constructor(init: RoomInit) {
     this.id = init.id;
@@ -187,6 +193,7 @@ export class Room {
     this.#output = init.output ?? silentOutput;
     this.random = init.random ?? Math.random;
     this.#drawTopic = init.drawTopic ?? (() => null);
+    this.#voice = init.voice ?? noVoice;
   }
 
   // ─── 조회 ───────────────────────────────────────────────────────────
@@ -346,6 +353,7 @@ export class Room {
 
   /** 방 열기: 새 회차를 lobby로 준비한다. 공감·카드·대기열은 넘기지 않고 끊긴 참가자는 정리한다 (3절, D-16) */
   openRound(): Ack {
+    this.revokeFloor();
     this.#clearTimer();
     this.#clearSpeechTimers();
     this.#round = newRound();
@@ -360,7 +368,7 @@ export class Room {
   /** 회차 종료 */
   endRound(): Ack {
     if (this.#round.phase === 'ended') return fail('wrong_phase');
-    if (this.#round.phase === 'speaking') this.revokeFloor();
+    this.revokeFloor();
     this.#clearTimer();
     this.#clearSpeechTimers();
     this.#round.stage = null;
@@ -424,6 +432,8 @@ export class Room {
         return this.endRound();
       case 'hide_message':
         return this.hideMessage(cmd.messageId);
+      case 'force_mute':
+        return this.forceMute(cmd.turn);
       default:
         return fail('wrong_phase');
     }
@@ -479,14 +489,35 @@ export class Room {
     this.changed();
   }
 
-  /** 발언권 부여. #3에서 음성 송출 권한을 붙인다 */
-  protected grantFloor(): void {
-    this.#voiceFloor = 'speaker';
+  /** 지금 발언권을 가진 사람 */
+  get floorHolder(): Readonly<{ id: ParticipantId; turn: number }> | null {
+    return this.#floorHolder;
   }
 
-  /** 발언권 회수. #3에서 음성 송출 권한 회수를 붙인다 */
+  /** 발언권 부여. 이전 발언권이 남아 있으면 먼저 거둔다. 현재 turn의 발표자 한 명만 (#3) */
+  protected grantFloor(): void {
+    const stage = this.#round.stage;
+    if (!stage) return;
+    this.revokeFloor();
+    this.#floorHolder = { id: stage.speakerId, turn: this.#turn };
+    this.#voiceFloor = 'speaker';
+    this.#voice.grant(this.id, stage.speakerId, this.#turn);
+  }
+
+  /** 발언권 회수. 종료·시간 초과·끊김·강제 음소거·중단·회차 종료가 모두 여기를 지난다 (#3) */
   protected revokeFloor(): void {
+    const holder = this.#floorHolder;
+    this.#floorHolder = null;
     if (this.#voiceFloor === 'speaker') this.#voiceFloor = null;
+    if (holder) this.#voice.revoke(this.id, holder.id, holder.turn);
+  }
+
+  /** 운영자 강제 음소거: 현재 발표의 발언권을 즉시 회수한다. 늦은 명령은 turn으로 거른다 (4-10) */
+  forceMute(turn: number): Ack {
+    if (turn !== this.#turn) return fail('stale_turn');
+    if (this.#round.phase !== 'speaking') return fail('wrong_phase');
+    this.finishSpeech('forced');
+    return okNull;
   }
 
   /** 발표 시작 직후 */
@@ -690,6 +721,7 @@ export class Room {
 
   /** 방을 버릴 때 호출한다. 타이머와 진행 중인 요청을 정리한다. */
   dispose(): void {
+    this.revokeFloor();
     this.#clearTimer();
     this.#clearSpeechTimers();
     this.#disposed = true;
