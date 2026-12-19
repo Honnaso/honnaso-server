@@ -8,7 +8,15 @@ describe('loadConfig', () => {
       host: '0.0.0.0',
       clientOrigins: [],
       logLevel: 'info',
+      roomCode: null,
+      operatorKey: null,
     });
+  });
+
+  it('ROOM_CODE와 OPERATOR_KEY를 읽는다', () => {
+    const config = loadConfig({ ROOM_CODE: ' XMAS ', OPERATOR_KEY: 'k' });
+    expect(config.roomCode).toBe('XMAS');
+    expect(config.operatorKey).toBe('k');
   });
 
   it('PORT를 숫자로 읽고 잘못된 값은 거부한다', () => {

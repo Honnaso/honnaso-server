@@ -2,13 +2,15 @@ import cors from '@fastify/cors';
 import Fastify, { type FastifyInstance } from 'fastify';
 import { Server } from 'socket.io';
 import type { Config } from './config.js';
+import { content } from './content/index.js';
 import { registerHealth } from './http/health.js';
 import { RoomRegistry } from './room/registry.js';
 import { registerSocket } from './socket/index.js';
+import { socketOutput, type TypedServer } from './socket/output.js';
 
 export interface App {
   http: FastifyInstance;
-  io: Server;
+  io: TypedServer;
   rooms: RoomRegistry;
 }
 
@@ -19,11 +21,11 @@ export async function buildApp(config: Config): Promise<App> {
   await http.register(cors, { origin: config.clientOrigins });
   registerHealth(http);
 
-  const io = new Server(http.server, {
+  const io: TypedServer = new Server(http.server, {
     cors: { origin: config.clientOrigins },
   });
-  const rooms = new RoomRegistry();
-  registerSocket(io, rooms);
+  const rooms = new RoomRegistry({ content, roomCode: config.roomCode, output: socketOutput(io) });
+  registerSocket(io, rooms, config);
 
   http.addHook('preClose', async () => {
     io.disconnectSockets(true);
