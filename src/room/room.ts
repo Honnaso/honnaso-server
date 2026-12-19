@@ -52,6 +52,8 @@ export interface RoomSettings {
    */
   santaMsPerChar: number;
   santaMinMs: number;
+  /** 리액션 이모지 사용자당 간격 (4-4, D-13) */
+  reactionIntervalMs: number;
 }
 
 export const DEFAULT_ROOM_SETTINGS: RoomSettings = {
@@ -62,6 +64,7 @@ export const DEFAULT_ROOM_SETTINGS: RoomSettings = {
   warningBeforeEndMs: 60_000,
   santaMsPerChar: 0,
   santaMinMs: 0,
+  reactionIntervalMs: 1_000,
 };
 
 /** 실제 서비스의 산타 읽기 시간 어림값 */
@@ -137,7 +140,7 @@ interface Round {
   welcomed: boolean;
   /** 이번 회차에 호명한 적이 있는지 (next_call 여부) */
   called: boolean;
-  /** 운영자가 발표를 마감했는지. 마감 후에는 신청을 받지 않는다 */
+  /** 운영자가 발표를 마감했는지. 마감 후에는 남은 사람을 호명하지 않는다 */
   closed: boolean;
   /** TMI 카드. 회차 동안만 메모리에 두고 작성자는 바깥에 내리지 않는다 (4-7) */
   cards: { card: TmiCard; authorId: ParticipantId }[];
@@ -206,6 +209,8 @@ export class Room {
   #santaSeq = 0;
   /** 최근 산타 멘트 3개 (5-4 recent_lines) */
   #recentLines: string[] = [];
+  /** 사용자별 마지막 리액션 시각 (D-13 연타 제한) */
+  readonly #lastReaction = new Map<ParticipantId, number>();
   /** 차례를 기다리는 산타 멘트. 한 번에 하나씩, 발표자가 말하는 동안 음성 멘트는 기다린다 (5-8) */
   #santaQueue: (ComposedLine & { turn: number })[] = [];
   #santaTimer: ReturnType<typeof setTimeout> | null = null;
@@ -690,6 +695,27 @@ export class Room {
 
   /** 새 회차 준비 직후 */
   protected onRoundReset(): void {}
+
+  // ─── 리액션 이모지 (#8) ─────────────────────────────────────────
+
+  /**
+   * 리액션 이모지 (4-4). 발표 중에 발표자가 아닌 사람이, 사용자당 1초에 1회 (D-13).
+   * 집계하지 않고 보낸 사람도 싣지 않은 채 방 전체에 바로 보낸다.
+   */
+  sendReaction(id: ParticipantId, turn: number, emoji: string): Ack {
+    const m = this.#members.get(id);
+    if (!m) return fail('not_joined');
+    if (!this.content.emojis.some((e) => e.id === emoji)) return fail('invalid_input');
+    if (turn !== this.#turn) return fail('stale_turn');
+    if (this.#round.phase !== 'speaking') return fail('wrong_phase');
+    if (this.#round.stage?.speakerId === id) return fail('not_allowed');
+    const now = Date.now();
+    const last = this.#lastReaction.get(id);
+    if (last !== undefined && now - last < this.settings.reactionIntervalMs) return fail('rate_limited');
+    this.#lastReaction.set(id, now);
+    this.#output.broadcast(this, 'reaction:show', { turn, emoji });
+    return okNull;
+  }
 
   // ─── 채팅 (#8) ──────────────────────────────────────────────────────
 
