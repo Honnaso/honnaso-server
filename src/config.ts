@@ -13,6 +13,11 @@ export interface Config {
   operatorKey: string | null;
   /** 라이브 발표 시간(초). 기본 300초, 시연에서 줄여 쓴다 (4-2) */
   speechSeconds: number;
+  /**
+   * LiveKit 음성 송출 (D-11, #3). LIVEKIT_URL·LIVEKIT_API_KEY·LIVEKIT_API_SECRET이 모두 있을 때만 켜진다.
+   * 키와 시크릿은 로그·응답에 남기지 않는다.
+   */
+  livekit: LiveKitConfig | null;
   /** IP별 호출 제한 (7, #13). 같은 와이파이에서 여러 명이 접속해도 막히지 않게 넉넉히 둔다 */
   limits: {
     /** 초당 소켓 이벤트 수와 순간 최대치 */
@@ -25,6 +30,13 @@ export interface Config {
   };
 }
 
+export interface LiveKitConfig {
+  /** wss:// 또는 https:// (LiveKit Cloud 프로젝트 주소). 클라이언트에도 그대로 보낸다 */
+  url: string;
+  apiKey: string;
+  apiSecret: string;
+}
+
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   return {
     port: parsePort(env.PORT, 3000),
@@ -34,6 +46,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     roomCode: env.ROOM_CODE?.trim() || null,
     operatorKey: env.OPERATOR_KEY?.trim() || null,
     speechSeconds: parsePositive(env.SPEECH_SECONDS, 300, 'SPEECH_SECONDS'),
+    livekit: parseLiveKit(env),
     limits: {
       eventsPerSecond: 20,
       eventBurst: 40,
@@ -41,6 +54,18 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       maxMessageBytes: 16 * 1024,
     },
   };
+}
+
+/** 세 값이 모두 있을 때만 객체. 주소 형식이 틀리면 시작하지 않는다 (값은 오류 메시지에 싣지 않는다) */
+function parseLiveKit(env: NodeJS.ProcessEnv): LiveKitConfig | null {
+  const url = env.LIVEKIT_URL?.trim();
+  const apiKey = env.LIVEKIT_API_KEY?.trim();
+  const apiSecret = env.LIVEKIT_API_SECRET?.trim();
+  if (!url || !apiKey || !apiSecret) return null;
+  if (!/^(wss|https):\/\//.test(url)) {
+    throw new Error('LIVEKIT_URL은 wss:// 또는 https://로 시작해야 합니다.');
+  }
+  return { url, apiKey, apiSecret };
 }
 
 function parsePort(raw: string | undefined, fallback: number): number {

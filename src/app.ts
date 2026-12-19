@@ -9,6 +9,7 @@ import { SANTA_TIMING } from './room/room.js';
 import { SoloDirector, SOLO_SETTINGS } from './solo/director.js';
 import { registerSocket } from './socket/index.js';
 import { socketOutput, type TypedServer } from './socket/output.js';
+import { LiveKitVoice, type LiveKitApi } from './voice/livekit.js';
 
 export interface App {
   http: FastifyInstance;
@@ -19,6 +20,8 @@ export interface App {
 export interface BuildOptions {
   /** 테스트에서 로그를 받아 보기 위한 출력 */
   logStream?: { write(line: string): void };
+  /** 테스트에서 LiveKit 서버 API를 가짜로 바꾼다 */
+  livekitApi?: LiveKitApi;
 }
 
 export async function buildApp(config: Config, options: BuildOptions = {}): Promise<App> {
@@ -37,10 +40,26 @@ export async function buildApp(config: Config, options: BuildOptions = {}): Prom
     cors: { origin: config.clientOrigins },
     maxHttpBufferSize: config.limits.maxMessageBytes,
   });
-  const rooms = new RoomRegistry({
+  const output = socketOutput(io);
+  // LiveKit 키가 모두 있을 때만 라이브 방에 송출 권한을 붙인다. 없으면 송출 없이 진행 (noVoice)
+  let rooms: RoomRegistry | undefined;
+  const voice = config.livekit
+    ? new LiveKitVoice({
+        config: config.livekit,
+        api: options.livekitApi,
+        send: (id, token) => {
+          if (rooms) output.send(rooms.live, id, 'voice:token', token);
+        },
+        log: (message) => http.log.warn(message),
+      })
+    : undefined;
+  http.log.info(config.livekit ? 'LiveKit: 켜짐' : 'LiveKit: 꺼짐');
+
+  rooms = new RoomRegistry({
     content,
     roomCode: config.roomCode,
-    output: socketOutput(io),
+    output,
+    voice,
     liveSettings: { speechMs: config.speechSeconds * 1000, ...SANTA_TIMING },
     soloSettings: { ...SANTA_TIMING, ...SOLO_SETTINGS },
     soloDriver: (room) => new SoloDirector(room),
