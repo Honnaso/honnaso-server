@@ -76,6 +76,7 @@ export function registerSocket(io: TypedServer, rooms: RoomRegistry, config: Con
     onTurn(socket, 'speech:start', (room, id, turn) => room.startSpeech(id, turn));
     onTurn(socket, 'speech:end', (room, id, turn) => room.endSpeech(id, turn));
     onTurn(socket, 'empathy:send', (room, id, turn) => room.sendEmpathy(id, turn));
+    onTurn(socket, 'stop:request', (room, id, turn) => room.requestStop(id, turn));
 
     socket.on('reaction:send', (req, ackRaw) => {
       if (!isTurnPayload(req) || typeof (req as { emoji?: unknown }).emoji !== 'string') {
@@ -126,7 +127,8 @@ type TurnEvent =
   | 'topic:redraw'
   | 'speech:start'
   | 'speech:end'
-  | 'empathy:send';
+  | 'empathy:send'
+  | 'stop:request';
 
 /** turn만 싣는 발언 관련 요청 */
 function onTurn(socket: TypedSocket, event: TurnEvent, fn: (room: Room, id: ParticipantId, turn: number) => Ack): void {

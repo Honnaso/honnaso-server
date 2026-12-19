@@ -142,6 +142,8 @@ interface Round {
   called: boolean;
   /** 운영자가 발표를 마감했는지. 마감 후에는 남은 사람을 호명하지 않는다 */
   closed: boolean;
+  /** 지금 발표에 대한 "잠깐만요" 요청. 누가 눌렀는지는 본인 self 상태에만 (4-6) */
+  stopRequests: Set<ParticipantId>;
   /** TMI 카드. 회차 동안만 메모리에 두고 작성자는 바깥에 내리지 않는다 (4-7) */
   cards: { card: TmiCard; authorId: ParticipantId }[];
   /** 발표자 → 공감을 보낸 사람. 수치는 마무리에서도 바깥에 내리지 않는다 (4-3, D-22) */
@@ -164,6 +166,7 @@ function newRound(): Round {
     welcomed: false,
     called: false,
     closed: false,
+    stopRequests: new Set(),
     cards: [],
     empathy: new Map(),
     stage: null,
@@ -302,7 +305,7 @@ export class Room {
       cardSubmitted: this.#round.cards.some((c) => c.authorId === id),
       empathyGivenTo: [...this.#round.empathy].filter(([, givers]) => givers.has(id)).map(([speaker]) => speaker),
       encoreRequested: false,
-      stopRequested: false,
+      stopRequested: this.#round.stopRequests.has(id),
     };
   }
 
@@ -480,6 +483,7 @@ export class Room {
     stage.startedAt = Date.now();
     stage.endsAt = stage.startedAt + this.settings.speechMs;
     this.#round.phase = 'speaking';
+    this.#round.stopRequests = new Set();
     this.grantFloor();
     this.#scheduleSpeechTimers();
     this.onSpeechStarted();
@@ -696,7 +700,31 @@ export class Room {
   /** 새 회차 준비 직후 */
   protected onRoundReset(): void {}
 
-  // ─── 리액션 이모지 (#8) ─────────────────────────────────────────
+  // ─── 관객 반응: 리액션(#8), 잠깐만요(#14) ─────────────────
+
+  /** 지금 발표를 듣는 관객: 접속 중이고 발표자·운영자가 아닌 사람 */
+  #audience(): ParticipantId[] {
+    const speaker = this.#round.stage?.speakerId;
+    return this.members()
+      .filter((m) => m.connectionId !== null && !m.isHost && m.id !== speaker)
+      .map((m) => m.id);
+  }
+
+  /** 관객의 절반 이상 (4-5, 4-6). 관객 4명이면 2명 */
+  #reached(requests: Set<ParticipantId>): boolean {
+    const audience = this.#audience();
+    const count = audience.filter((id) => requests.has(id)).length;
+    return count > 0 && count * 2 >= audience.length;
+  }
+
+  #checkAudience(id: ParticipantId, turn: number): Ack | null {
+    const m = this.#members.get(id);
+    if (!m) return fail('not_joined');
+    if (turn !== this.#turn) return fail('stale_turn');
+    if (this.#round.phase !== 'speaking') return fail('wrong_phase');
+    if (m.isHost || this.#round.stage?.speakerId === id) return fail('not_allowed');
+    return null;
+  }
 
   /**
    * 리액션 이모지 (4-4). 발표 중에 발표자가 아닌 사람이, 사용자당 1초에 1회 (D-13).
@@ -714,6 +742,24 @@ export class Room {
     if (last !== undefined && now - last < this.settings.reactionIntervalMs) return fail('rate_limited');
     this.#lastReaction.set(id, now);
     this.#output.broadcast(this, 'reaction:show', { turn, emoji });
+    return okNull;
+  }
+
+  /**
+   * "잠깐만요" (4-6). 발표 중 관객만, 익명. 관객 절반 이상이면 음성을 바로 끊고 interrupt 멘트 후 다음 순서로.
+   * 앵콜보다 우선하고, 중단된 발표자는 공감왕 후보에서만 빠진다.
+   */
+  requestStop(id: ParticipantId, turn: number): Ack {
+    const check = this.#checkAudience(id, turn);
+    if (check) return check;
+    const r = this.#round;
+    if (r.stopRequests.has(id)) return fail('duplicate');
+    r.stopRequests.add(id);
+    if (this.#reached(r.stopRequests)) {
+      this.finishSpeech('interrupted');
+      return okNull;
+    }
+    this.changed();
     return okNull;
   }
 

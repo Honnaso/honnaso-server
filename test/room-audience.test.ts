@@ -57,3 +57,48 @@ describe('#8 리액션 이모지', () => {
     expect(room.snapshot().result?.winners ?? []).toEqual([]);
   });
 });
+
+describe('#14 잠깐만요', () => {
+  it('관객의 절반 이상이 누르면 음성을 바로 끊고 interrupt 후 다음 순서로 (5명 방이면 4명 중 2명)', () => {
+    const { room, speaker, audience } = speaking(5);
+    expect(audience).toHaveLength(4);
+    expect(room.requestStop(audience[0]!, 1).ok).toBe(true);
+    expect(room.phase).toBe('speaking');
+    expect(room.floorHolder?.id).toBe(speaker);
+    expect(room.requestStop(audience[0]!, 1)).toEqual({ ok: false, error: 'duplicate' });
+
+    expect(room.requestStop(audience[1]!, 1).ok).toBe(true);
+    expect(room.floorHolder).toBeNull();
+    expect(room.snapshot().santa?.intent === 'interrupt' || room.recentLines.includes('잠시 쉬어가겠습니다. 다음 분을 모시겠습니다.')).toBe(true);
+    expect(room.turn).toBe(2);
+    expect(room.phase).toBe('calling');
+  });
+
+  it('발표자·운영자는 누를 수 없고, 발표 중에만 받는다', () => {
+    const { room, host, speaker, audience } = speaking(3);
+    expect(room.requestStop(speaker, 1)).toEqual({ ok: false, error: 'not_allowed' });
+    expect(room.requestStop(host, 1)).toEqual({ ok: false, error: 'not_allowed' });
+    room.endSpeech(speaker, 1);
+    expect(room.requestStop(audience[0]!, 1)).toEqual({ ok: false, error: 'wrong_phase' });
+  });
+
+  it('누가 눌렀는지는 누른 사람 본인 self 상태에만 있다', () => {
+    const { room, speaker, audience } = speaking(5);
+    room.requestStop(audience[0]!, 1);
+    expect(room.selfState(audience[0]!)?.stopRequested).toBe(true);
+    expect(room.selfState(audience[1]!)?.stopRequested).toBe(false);
+    expect(room.selfState(speaker)?.stopRequested).toBe(false);
+    expect(JSON.stringify(room.snapshot())).not.toContain('stop');
+  });
+
+  it('중단된 발표자는 공감왕 후보에서만 빠진다', () => {
+    const { room, speaker, audience } = speaking(3);
+    room.sendEmpathy(audience[0]!, 1);
+    room.requestStop(audience[0]!, 1);
+    room.requestStop(audience[1]!, 1);
+    expect(room.hasSpoken(speaker)).toBe(true);
+    while (room.phase === 'calling') vi.advanceTimersByTime(30_000);
+    expect(room.phase).toBe('finale');
+    expect(room.snapshot().result?.winners.map((w) => w.id)).not.toContain(speaker);
+  });
+});
