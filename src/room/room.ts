@@ -140,6 +140,8 @@ interface Round {
   welcomed: boolean;
   /** 이번 회차에 호명한 적이 있는지 (next_call 여부) */
   called: boolean;
+  /** 운영자가 발표를 마감했는지. 마감 후에는 신청을 받지 않는다 */
+  closed: boolean;
   /** TMI 카드. 회차 동안만 메모리에 두고 작성자는 바깥에 내리지 않는다 (4-7) */
   cards: { card: TmiCard; authorId: ParticipantId }[];
   /** 발표자 → 공감을 보낸 사람. 수치는 마무리에서도 바깥에 내리지 않는다 (4-3, D-22) */
@@ -161,6 +163,7 @@ function newRound(): Round {
     usedTopicIds: new Set(),
     welcomed: false,
     called: false,
+    closed: false,
     cards: [],
     empathy: new Map(),
     stage: null,
@@ -378,7 +381,7 @@ export class Room {
   apply(id: ParticipantId): Ack {
     const r = this.#round;
     if (!this.#members.has(id)) return fail('not_joined');
-    if (r.phase === 'finale' || r.phase === 'ended') return fail('wrong_phase');
+    if (r.phase === 'finale' || r.phase === 'ended' || r.closed) return fail('wrong_phase');
     if (r.queue.includes(id) || r.spoken.has(id) || r.stage?.speakerId === id) return fail('duplicate');
     if (r.queue.length >= this.settings.maxQueue) return fail('queue_full');
     r.queue.push(id);
@@ -484,8 +487,10 @@ export class Room {
         return this.hideMessage(cmd.messageId);
       case 'force_mute':
         return this.forceMute(cmd.turn);
-      default:
-        return fail('wrong_phase');
+      case 'next':
+        return this.skipToNext(cmd.turn);
+      case 'close_speeches':
+        return this.closeSpeeches();
     }
   }
 
@@ -565,6 +570,40 @@ export class Room {
     if (this.#voiceFloor === 'speaker') this.#voiceFloor = null;
     if (holder) this.#voice.revoke(this.id, holder.id, holder.turn);
     this.#playSanta(false);
+  }
+
+  /**
+   * 운영자 "다음 순서" (4-10): 지금 순서를 바로 끝내고 다음 사람을 호명한다.
+   * 발표 중이면 같은 회수 절차를 거치고 공감 구간 없이 넘어간다. 늦은 명령은 turn으로 거른다.
+   */
+  skipToNext(turn: number): Ack {
+    if (turn !== this.#turn) return fail('stale_turn');
+    const phase = this.#round.phase;
+    if (phase !== 'calling' && phase !== 'speaking' && phase !== 'empathy') return fail('wrong_phase');
+    if (phase === 'speaking') {
+      this.revokeFloor();
+      this.#clearSpeechTimers();
+      this.#round.spoken.add(this.#round.stage!.speakerId);
+    }
+    this.#advance();
+    return okNull;
+  }
+
+  /**
+   * 운영자 "발표 마감" (4-10): 남은 신청을 비우고 더 받지 않는다.
+   * 대기·호명 중이면 바로 마무리로, 발표·공감 구간이면 지금 순서가 끝난 뒤 마무리로 간다.
+   */
+  closeSpeeches(): Ack {
+    const r = this.#round;
+    if (r.phase === 'finale' || r.phase === 'ended') return fail('wrong_phase');
+    r.closed = true;
+    r.queue = [];
+    if (r.phase === 'lobby' || r.phase === 'calling') {
+      this.#enterFinale();
+    } else {
+      this.changed();
+    }
+    return okNull;
   }
 
   /** 운영자 강제 음소거: 현재 발표의 발언권을 즉시 회수한다. 늦은 명령은 turn으로 거른다 (4-10) */
