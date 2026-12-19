@@ -5,7 +5,7 @@
   "description": "혼나소 백엔드: 방 상태, 발언권, 타이머, 공감 집계, 산타 진행, 안전 필터",
   "type": "module",
   "engines": {
-    "node": "20.x"
+    "node": "22.x"
   },
   "packageManager": "pnpm@10.34.10",
   "scripts": {
@@ -26,11 +26,11 @@
     "socket.io": "^4.8.4"
   },
   "devDependencies": {
-    "@types/node": "^20.19.43",
+    "@types/node": "^22.20.8",
     "railway": "3.26.0",
     "socket.io-client": "^4.8.4",
     "tsx": "^4.23.16",
     "typescript": "~5.9.3",
-    "vitest": "^4.1.12"
+    "vitest": "^5.1.2"
   }
 }
