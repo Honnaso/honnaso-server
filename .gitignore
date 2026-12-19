@@ -1,0 +1,10 @@
+node_modules/
+dist/
+coverage/
+*.log
+.DS_Store
+
+# 비밀 값은 커밋하지 않는다. 키 이름은 .env.example에만 둔다.
+.env
+.env.*
+!.env.example

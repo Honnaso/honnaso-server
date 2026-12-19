@@ -1,0 +1,36 @@
+{
+  "name": "honnaso-server",
+  "version": "0.1.0",
+  "private": true,
+  "description": "혼나소 백엔드: 방 상태, 발언권, 타이머, 공감 집계, 산타 진행, 안전 필터",
+  "type": "module",
+  "engines": {
+    "node": "20.x"
+  },
+  "packageManager": "pnpm@10.34.10",
+  "scripts": {
+    "dev": "tsx watch src/index.ts",
+    "build": "tsc -p tsconfig.build.json",
+    "start": "node dist/index.js",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit"
+  },
+  "pnpm": {
+    "onlyBuiltDependencies": [
+      "esbuild"
+    ]
+  },
+  "dependencies": {
+    "@fastify/cors": "^11.4.3",
+    "fastify": "^5.12.10",
+    "socket.io": "^4.8.4"
+  },
+  "devDependencies": {
+    "@types/node": "^20.19.43",
+    "railway": "3.26.0",
+    "socket.io-client": "^4.8.4",
+    "tsx": "^4.23.16",
+    "typescript": "~5.9.3",
+    "vitest": "^4.1.12"
+  }
+}
