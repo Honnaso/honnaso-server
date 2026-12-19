@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { Content } from '../content/index.js';
+import { drawTopic } from '../topics/draw.js';
 import type { Random } from './identity.js';
 import { Room, type RoomOutput, type RoomSettings } from './room.js';
 
@@ -59,7 +60,10 @@ export class RoomRegistry {
   }
 
   #create(id: string, mode: 'live' | 'solo', roomCode: string | null, settings?: Partial<RoomSettings>): Room {
+    const random = this.#init.random ?? Math.random;
+    const topics = this.#init.content.topics;
     return new Room({
+      drawTopic: (usedIds) => drawTopic(topics, usedIds, random),
       id,
       mode,
       roomCode,

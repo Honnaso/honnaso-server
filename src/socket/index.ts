@@ -2,10 +2,12 @@ import type { Ack, ParticipantId, SelfState } from '../contract.js';
 import type { Config } from '../config.js';
 import type { RoomRegistry } from '../room/registry.js';
 import type { Room } from '../room/room.js';
+import { ConnectionCounter, RateLimiter, clientIp } from '../safety/rate-limit.js';
 import type { TypedServer } from './output.js';
 import {
   isHostCommand,
   isJoinRequest,
+  isTextPayload,
   isTurnPayload,
   operatorKeyMatches,
   reject,
@@ -20,7 +22,26 @@ type TypedSocket = Parameters<Parameters<TypedServer['on']>[1]>[0];
  * 입력을 검증한 뒤 room 메서드를 호출한다. 페이로드(채팅, 카드, 운영자 키 등)는 로그에 남기지 않는다.
  */
 export function registerSocket(io: TypedServer, rooms: RoomRegistry, config: Config): void {
+  const limiter = new RateLimiter(config.limits.eventsPerSecond, config.limits.eventBurst);
+  const connections = new ConnectionCounter(config.limits.connectionsPerIp);
+
+  // IP별 동시 연결 제한 (#13)
+  io.use((socket, next) => {
+    const ip = clientIp(socket.handshake.headers, socket.handshake.address);
+    if (!connections.acquire(ip)) return next(new Error('rate_limited'));
+    socket.data.ip = ip;
+    socket.once('disconnect', () => connections.release(ip));
+    next();
+  });
+
   io.on('connection', (socket) => {
+    // IP별 호출 제한 (#13). 넘치면 처리하지 않고 rate_limited로 답한다
+    socket.use((packet, next) => {
+      if (limiter.take(socket.data.ip ?? socket.handshake.address)) return next();
+      const ack = packet[packet.length - 1];
+      if (typeof ack === 'function') ack(reject('rate_limited'));
+    });
+
     socket.on('room:join', (req, ackRaw) => {
       const ack = safeAck<SelfState>(ackRaw);
       if (!isJoinRequest(req)) return ack(reject('invalid_input'));
@@ -53,11 +74,18 @@ export function registerSocket(io: TypedServer, rooms: RoomRegistry, config: Con
 
     onTurn(socket, 'call:accept', (room, id, turn) => room.acceptCall(id, turn));
     onTurn(socket, 'call:pass', (room, id, turn) => room.passCall(id, turn));
+    onTurn(socket, 'topic:redraw', (room, id, turn) => room.redrawTopic(id, turn));
     onTurn(socket, 'speech:start', (room, id, turn) => room.startSpeech(id, turn));
     onTurn(socket, 'speech:end', (room, id, turn) => room.endSpeech(id, turn));
+    onTurn(socket, 'empathy:send', (room, id, turn) => room.sendEmpathy(id, turn));
 
     socket.on('queue:apply', (_req, ackRaw) => {
       withSession(socket, ackRaw, (room, id) => room.apply(id));
+    });
+
+    socket.on('chat:send', (req, ackRaw) => {
+      if (!isTextPayload(req)) return safeAck(ackRaw)(reject('invalid_input'));
+      withSession(socket, ackRaw, (room, id) => room.chat(id, req.text));
     });
 
     socket.on('host:command', (req, ackRaw) => {
@@ -87,7 +115,7 @@ export function withSession<T>(
   ack(fn(session.room, session.participantId));
 }
 
-type TurnEvent = 'call:accept' | 'call:pass' | 'speech:start' | 'speech:end';
+type TurnEvent = 'call:accept' | 'call:pass' | 'topic:redraw' | 'speech:start' | 'speech:end' | 'empathy:send';
 
 /** turn만 싣는 발언 관련 요청 */
 function onTurn(socket: TypedSocket, event: TurnEvent, fn: (room: Room, id: ParticipantId, turn: number) => Ack): void {

@@ -21,6 +21,7 @@ import {
   type PublicState,
   type RoomMode,
   type RoundResult,
+  type SantaIntent,
   type SantaLine,
   type SelfState,
   type ServerToClientEvents,
@@ -39,6 +40,10 @@ export interface RoomSettings {
   callTimeoutMs: number;
   /** 발표 종료 후 공감 구간 (4-3, D-12) */
   empathyWindowMs: number;
+  /** 발표 시간. 최대 5분, 체험·시연에서 줄여 쓴다 (4-2) */
+  speechMs: number;
+  /** 남은 시간 안내 시점 (5-5 time_warning) */
+  warningBeforeEndMs: number;
 }
 
 export const DEFAULT_ROOM_SETTINGS: RoomSettings = {
@@ -46,6 +51,8 @@ export const DEFAULT_ROOM_SETTINGS: RoomSettings = {
   maxQueue: LIMITS.maxQueue,
   callTimeoutMs: 15_000,
   empathyWindowMs: 10_000,
+  speechMs: 5 * 60_000,
+  warningBeforeEndMs: 60_000,
 };
 
 type EventArgs<E extends keyof ServerToClientEvents> = Parameters<ServerToClientEvents[E]>;
@@ -109,6 +116,8 @@ interface Round {
   /** 발표 시작까지 간 사람 중 잠깐만요로 중단된 사람 (4-6) */
   interrupted: Set<ParticipantId>;
   usedTopicIds: Set<string>;
+  /** 발표자 → 공감을 보낸 사람. 수치는 마무리에서도 바깥에 내리지 않는다 (4-3, D-22) */
+  empathy: Map<ParticipantId, Set<ParticipantId>>;
   stage: Stage | null;
   result: RoundResult | null;
 }
@@ -124,6 +133,7 @@ function newRound(): Round {
     spoken: new Set(),
     interrupted: new Set(),
     usedTopicIds: new Set(),
+    empathy: new Map(),
     stage: null,
     result: null,
   };
@@ -162,6 +172,9 @@ export class Room {
   #santa: SantaLine | null = null;
   #disposed = false;
   #timer: ReturnType<typeof setTimeout> | null = null;
+  #speechTimer: ReturnType<typeof setTimeout> | null = null;
+  #warningTimer: ReturnType<typeof setTimeout> | null = null;
+  #santaSeq = 0;
   readonly #drawTopic: (usedIds: ReadonlySet<string>) => TopicCard | null;
 
   constructor(init: RoomInit) {
@@ -244,7 +257,7 @@ export class Room {
       participantId: m.id,
       sessionToken: m.sessionToken,
       cardSubmitted: false,
-      empathyGivenTo: [],
+      empathyGivenTo: [...this.#round.empathy].filter(([, givers]) => givers.has(id)).map(([speaker]) => speaker),
       encoreRequested: false,
       stopRequested: false,
     };
@@ -334,6 +347,7 @@ export class Room {
   /** 방 열기: 새 회차를 lobby로 준비한다. 공감·카드·대기열은 넘기지 않고 끊긴 참가자는 정리한다 (3절, D-16) */
   openRound(): Ack {
     this.#clearTimer();
+    this.#clearSpeechTimers();
     this.#round = newRound();
     this.#voiceFloor = null;
     this.#santa = null;
@@ -348,6 +362,7 @@ export class Room {
     if (this.#round.phase === 'ended') return fail('wrong_phase');
     if (this.#round.phase === 'speaking') this.revokeFloor();
     this.#clearTimer();
+    this.#clearSpeechTimers();
     this.#round.stage = null;
     this.#round.phase = 'ended';
     this.changed();
@@ -365,6 +380,23 @@ export class Room {
     stage.respondBy = null;
     stage.topic = this.#drawTopic(this.#round.usedTopicIds);
     if (stage.topic) this.#round.usedTopicIds.add(stage.topic.id);
+    this.changed();
+    return okNull;
+  }
+
+  /** 주제 다시 뽑기. 수락 후 발표 시작 전에 한 번 (4-8, D-12) */
+  redrawTopic(id: ParticipantId, turn: number): Ack {
+    const check = this.#checkCalled(id, turn);
+    if (check) return check;
+    const stage = this.#round.stage!;
+    if (!stage.accepted) return fail('wrong_phase');
+    if (stage.topicRedrawn) return fail('duplicate');
+    const next = this.#drawTopic(this.#round.usedTopicIds);
+    if (next) {
+      stage.topic = next;
+      this.#round.usedTopicIds.add(next.id);
+    }
+    stage.topicRedrawn = true;
     this.changed();
     return okNull;
   }
@@ -390,6 +422,8 @@ export class Room {
         return this.startRound();
       case 'end_round':
         return this.endRound();
+      case 'hide_message':
+        return this.hideMessage(cmd.messageId);
       default:
         return fail('wrong_phase');
     }
@@ -402,8 +436,10 @@ export class Room {
     const stage = this.#round.stage!;
     if (!stage.accepted) return fail('wrong_phase');
     stage.startedAt = Date.now();
+    stage.endsAt = stage.startedAt + this.settings.speechMs;
     this.#round.phase = 'speaking';
     this.grantFloor();
+    this.#scheduleSpeechTimers();
     this.onSpeechStarted();
     this.changed();
     return okNull;
@@ -428,6 +464,7 @@ export class Room {
     if (r.phase !== 'speaking' || !r.stage) return;
     this.revokeFloor();
     this.#clearTimer();
+    this.#clearSpeechTimers();
     r.spoken.add(r.stage.speakerId);
     if (reason === 'interrupted') {
       r.interrupted.add(r.stage.speakerId);
@@ -452,15 +489,131 @@ export class Room {
     if (this.#voiceFloor === 'speaker') this.#voiceFloor = null;
   }
 
-  /** 발표 시작 직후 (타이머 등) */
+  /** 발표 시작 직후 */
   protected onSpeechStarted(): void {}
+
+  /**
+   * 발표 종료 시각(stage.endsAt)에 맞춰 시간 초과와 1분 전 안내를 건다 (#4).
+   * 앵콜로 endsAt이 바뀌면 다시 부른다. 1분 이하로 남았으면 안내는 건너뛴다.
+   */
+  #scheduleSpeechTimers(): void {
+    this.#clearSpeechTimers();
+    const stage = this.#round.stage;
+    if (!stage?.endsAt) return;
+    const turn = this.#turn;
+    const now = Date.now();
+    const live = () => this.#turn === turn && this.#round.phase === 'speaking';
+    this.#speechTimer = setTimeout(() => {
+      this.#speechTimer = null;
+      if (!this.#disposed && live()) this.finishSpeech('time_up');
+    }, Math.max(0, stage.endsAt - now));
+    const warnIn = stage.endsAt - this.settings.warningBeforeEndMs - now;
+    if (warnIn > 0) {
+      this.#warningTimer = setTimeout(() => {
+        this.#warningTimer = null;
+        if (this.#disposed || !live()) return;
+        this.say('time_warning');
+        this.changed();
+      }, warnIn);
+    }
+  }
+
+  #clearSpeechTimers(): void {
+    if (this.#speechTimer) clearTimeout(this.#speechTimer);
+    if (this.#warningTimer) clearTimeout(this.#warningTimer);
+    this.#speechTimer = null;
+    this.#warningTimer = null;
+  }
+
+  /**
+   * 산타 멘트를 현재 자막으로 둔다. 지금은 5-5 대체 멘트를 그대로 쓴다 (#9에서 템플릿·검증을 붙인다).
+   * 발표 중 안내(time_warning, extend)는 delivery가 caption이라 음성 없이 자막·효과음만 나간다.
+   */
+  protected say(intent: SantaIntent, vars: Record<string, string> = {}): void {
+    const line = this.content.fallbackLines.find((l) => l.intent === intent);
+    if (!line) return;
+    const text = line.line.replace(/\{(\w+)\}/g, (_m, key: string) => vars[key] ?? '');
+    this.#santaSeq += 1;
+    this.#santa = { seq: this.#santaSeq, turn: this.#turn, intent, text, delivery: line.delivery };
+  }
 
   /** 새 회차 준비 직후 */
   protected onRoundReset(): void {}
 
-  /** 마무리 결과. 공감 집계(#6)와 카드(#7)가 채운다 */
+  // ─── 채팅 (#8) ──────────────────────────────────────────────────────
+
+  /**
+   * 채팅. 저장하지 않고 방 전체에 전달만 한다. 사연·채팅 속 명령문은 그냥 사용자 발화다.
+   * 입력 길이는 300자 [제안] (D-12)
+   */
+  chat(id: ParticipantId, text: string): Ack {
+    const m = this.#members.get(id);
+    if (!m) return fail('not_joined');
+    const body = text.trim();
+    if (body.length === 0 || body.length > LIMITS.chatMaxLength) return fail('invalid_input');
+    this.#output.broadcast(this, 'chat:message', {
+      id: randomUUID(),
+      senderId: m.id,
+      nickname: m.nickname,
+      text: body,
+      sentAt: Date.now(),
+    });
+    return okNull;
+  }
+
+  /** 운영자 메시지 숨김. 서버는 채팅을 갖고 있지 않으므로 숨길 id만 전달한다 (4-10) */
+  hideMessage(messageId: string): Ack {
+    if (messageId.length === 0 || messageId.length > 100) return fail('invalid_input');
+    this.#output.broadcast(this, 'chat:hidden', { messageId });
+    return okNull;
+  }
+
+  // ─── 공감 (#6) ──────────────────────────────────────────────────────
+
+  /**
+   * 공감. 현재 발표자 제외, 발표자당 한 번, 발표 중부터 공감 구간 마감까지 (4-3).
+   * 봇의 공감은 받되 집계에서 뺀다.
+   */
+  sendEmpathy(id: ParticipantId, turn: number): Ack {
+    const r = this.#round;
+    if (!this.#members.has(id)) return fail('not_joined');
+    if (turn !== this.#turn) return fail('stale_turn');
+    if ((r.phase !== 'speaking' && r.phase !== 'empathy') || !r.stage) return fail('wrong_phase');
+    const speaker = r.stage.speakerId;
+    if (speaker === id) return fail('not_allowed');
+    const givers = r.empathy.get(speaker) ?? new Set<ParticipantId>();
+    if (givers.has(id)) return fail('duplicate');
+    givers.add(id);
+    r.empathy.set(speaker, givers);
+    this.changed();
+    return okNull;
+  }
+
+  /**
+   * 공감왕: 발표를 마친 사람 중 잠깐만요로 중단되지 않은 사람에서 공감 최다. 동점이면 모두 공동 1등,
+   * 공감이 0개면 수상자 없음 (4-3). 카드 수는 #7이 채운다.
+   */
   protected computeResult(): RoundResult {
-    return { winners: [], cardCount: 1 };
+    const r = this.#round;
+    const counts = [...r.spoken]
+      .filter((id) => !r.interrupted.has(id))
+      .map((id) => {
+        const givers = [...(r.empathy.get(id) ?? [])].filter((g) => !this.#members.get(g)?.isExample);
+        return { id, count: givers.length };
+      });
+    const max = Math.max(0, ...counts.map((c) => c.count));
+    const winners =
+      max === 0
+        ? []
+        : counts
+            .filter((c) => c.count === max)
+            .map((c) => ({ id: c.id, nickname: this.#members.get(c.id)?.nickname ?? '' }));
+    return { winners, cardCount: this.cardCount() };
+  }
+
+  /** 선물 박스 카드 수. 산타 기본 카드 1장 포함 (#7) */
+  protected cardCount(): number {
+    return 1;
   }
 
   /** 다음 호명 또는 발표 마감 */
@@ -538,6 +691,7 @@ export class Room {
   /** 방을 버릴 때 호출한다. 타이머와 진행 중인 요청을 정리한다. */
   dispose(): void {
     this.#clearTimer();
+    this.#clearSpeechTimers();
     this.#disposed = true;
   }
 }

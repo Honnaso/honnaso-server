@@ -1,4 +1,4 @@
-import { buildApp, type App } from '../src/app.js';
+import { buildApp, type App, type BuildOptions } from '../src/app.js';
 import { loadConfig, type Config } from '../src/config.js';
 
 export function testConfig(overrides: Partial<Config> = {}): Config {
@@ -13,8 +13,11 @@ export function testConfig(overrides: Partial<Config> = {}): Config {
   };
 }
 
-export async function startApp(overrides: Partial<Config> = {}): Promise<App & { url: string }> {
-  const app = await buildApp(testConfig(overrides));
+export async function startApp(
+  overrides: Partial<Config> = {},
+  options: BuildOptions = {},
+): Promise<App & { url: string }> {
+  const app = await buildApp(testConfig(overrides), options);
   const url = await app.http.listen({ port: 0, host: '127.0.0.1' });
   return { ...app, url };
 }
