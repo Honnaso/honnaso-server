@@ -44,3 +44,34 @@ describe('#21 소켓으로 시작·호명·발표 시작', () => {
     await expect(raw.timeout(200).emitWithAck('queue:apply', {})).rejects.toThrow();
   });
 });
+
+describe('#8 소켓으로 리액션', () => {
+  it('리액션은 보낸 사람 없이 방의 모든 접속자에게 동시에 간다', async () => {
+    const app = await startApp();
+    cleanups.push(() => app.http.close());
+    const host = await connectClient(app.url);
+    const a = await connectClient(app.url);
+    const b = await connectClient(app.url);
+    cleanups.push(() => void host.close(), () => void a.close(), () => void b.close());
+    // 산타 읽기 시간을 없애 바로 발표를 시작할 수 있게 한다
+    const room = app.rooms.live;
+    room.settings.santaMsPerChar = 0;
+    room.settings.santaMinMs = 0;
+    await host.emitWithAck('room:join', { mode: 'live', roomCode: 'XMAS', operatorKey: 'santa-key' });
+    await a.emitWithAck('room:join', { mode: 'live', roomCode: 'XMAS' });
+    await b.emitWithAck('room:join', { mode: 'live', roomCode: 'XMAS' });
+    await host.emitWithAck('host:command', { type: 'start_round' });
+    const speaker = room.stage!.speakerId;
+    expect(room.startSpeech(speaker, room.turn).ok).toBe(true);
+    const sender = room.members().find((m) => !m.isHost && m.id !== speaker)!;
+    const senderSocket = sender.connectionId === a.id ? a : b;
+
+    const shows = [host, a, b].map((c) => new Promise((resolve) => c.once('reaction:show', resolve)));
+    expect(await senderSocket.emitWithAck('reaction:send', { turn: room.turn, emoji: 'clap' })).toEqual({ ok: true, data: null });
+    expect(await Promise.all(shows)).toEqual([0, 1, 2].map(() => ({ turn: room.turn, emoji: 'clap' })));
+    expect(await senderSocket.emitWithAck('reaction:send', { turn: room.turn } as never)).toEqual({
+      ok: false,
+      error: 'invalid_input',
+    });
+  });
+});
