@@ -225,6 +225,8 @@ export interface PublicState {
 
 /** 'self:state'로 본인에게만 보내는 값. 재접속해도 유지된다 (4-3) */
 export interface SelfState {
+  /** 일반 참가자가 방장으로 회차를 시작할 수 있는지. 이전 서버에서는 생략된다. */
+  canStartRound?: boolean;
   participantId: ParticipantId;
   /** 재접속할 때 'room:join'에 다시 보낸다 */
   sessionToken: string;

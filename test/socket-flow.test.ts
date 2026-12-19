@@ -76,3 +76,25 @@ describe('#8 소켓으로 리액션', () => {
     });
   });
 });
+
+it('일반 참가자 두 명이 입장하면 방장에게만 시작 권한을 보내고 방장을 먼저 호명한다', async () => {
+  const app = await startApp();
+  cleanups.push(() => app.http.close());
+  const a = await connectClient(app.url);
+  const b = await connectClient(app.url);
+  cleanups.push(() => void a.close(), () => void b.close());
+  const join = { mode: 'live', roomCode: 'XMAS' } as const;
+  const first = await a.emitWithAck('room:join', join);
+  if (!first.ok) throw new Error(first.error);
+  expect(first.data.canStartRound).toBe(false);
+  const ready = new Promise<boolean | undefined>((resolve) => a.once('self:state', s => resolve(s.canStartRound)));
+  const second = await b.emitWithAck('room:join', join);
+  if (!second.ok) throw new Error(second.error);
+  expect(second.data.canStartRound).toBe(false);
+  expect(await ready).toBe(true);
+  const start = { type: 'start_round' } as const;
+  expect(await b.emitWithAck('host:command', start)).toEqual({ ok: false, error: 'not_allowed' });
+  const calling = nextState(a, s => s.phase === 'calling');
+  expect((await a.emitWithAck('host:command', start)).ok).toBe(true);
+  expect((await calling).stage?.speakerId).toBe(first.data.participantId);
+});
