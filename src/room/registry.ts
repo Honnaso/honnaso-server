@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { Content } from '../content/index.js';
 import { drawTopic } from '../topics/draw.js';
+import type { VoiceGate } from '../voice/gate.js';
 import type { Random } from './identity.js';
 import { Room, type RoomOutput, type RoomSettings } from './room.js';
 
@@ -12,6 +13,8 @@ export interface RegistryInit {
   liveSettings?: Partial<RoomSettings>;
   soloSettings?: Partial<RoomSettings>;
   random?: Random;
+  /** 음성 송출 권한 (#3) */
+  voice?: VoiceGate;
   /** 체험 방을 만든 직후 호출한다. 봇·예시 주입(src/solo)이 여기에 붙는다 */
   onSoloCreated?: (room: Room) => void;
 }
@@ -71,6 +74,7 @@ export class RoomRegistry {
       settings,
       output: this.#init.output,
       random: this.#init.random,
+      voice: this.#init.voice,
     });
   }
 }
