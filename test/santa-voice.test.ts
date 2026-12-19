@@ -28,7 +28,6 @@ function setup(init: Partial<RoomInit> = {}) {
   const a = room.join({ connectionId: 'a' });
   if (!h.ok || !a.ok) throw new Error();
   const id = a.data.participantId;
-  room.apply(id);
   return { room, host: h.data.participantId, id };
 }
 
@@ -38,12 +37,11 @@ describe('#10 산타 음성과 발언권', () => {
     vi.runOnlyPendingTimers();
     vi.advanceTimersByTime(60_000);
     room.hostCommand(host, { type: 'start_round' });
-    room.acceptCall(id, 1);
     expect(room.voiceFloor).toBe('santa');
     expect(room.snapshot().santa?.intent).toBe('call_speaker');
     expect(room.startSpeech(id, 1)).toEqual({ ok: false, error: 'wrong_phase' });
 
-    vi.advanceTimersByTime(30_000);
+    vi.advanceTimersByTime(15_000);
     expect(room.snapshot().santa?.intent).toBe('speaker_start');
     expect(room.voiceFloor).toBeNull();
     expect(room.startSpeech(id, 1).ok).toBe(true);
@@ -70,8 +68,7 @@ describe('#10 산타 음성과 발언권', () => {
     const { room, host, id } = setup({ settings: { ...SANTA_TIMING, speechMs: 2 * 60_000 } });
     vi.advanceTimersByTime(60_000);
     room.hostCommand(host, { type: 'start_round' });
-    room.acceptCall(id, 1);
-    vi.advanceTimersByTime(30_000);
+    vi.advanceTimersByTime(15_000);
     room.startSpeech(id, 1);
     const seqBefore = room.snapshot().santa!.seq;
 
@@ -109,8 +106,7 @@ describe('#10 산타 음성과 발언권', () => {
     const { room, host, id } = setup();
     vi.advanceTimersByTime(60_000);
     room.hostCommand(host, { type: 'start_round' });
-    room.acceptCall(id, 1);
-    vi.advanceTimersByTime(30_000);
+    vi.advanceTimersByTime(15_000);
     expect(room.startSpeech(id, 1).ok).toBe(true);
     room.endSpeech(id, 1);
     vi.advanceTimersByTime(60_000);

@@ -23,3 +23,9 @@ describe('content', () => {
     );
   });
 });
+
+describe('D-26 캐릭터 5종', () => {
+  it('참가자 캐릭터 풀은 5종이다', () => {
+    expect(content.characters).toHaveLength(5);
+  });
+});

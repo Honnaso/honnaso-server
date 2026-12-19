@@ -15,7 +15,6 @@ function setup(n = 3) {
     const r = room.join({ connectionId: `c${i}` });
     if (!r.ok) throw new Error();
     ids.push(r.data.participantId);
-    room.apply(r.data.participantId);
   }
   return { room, rec, host: h.data.participantId, ids };
 }
@@ -25,7 +24,6 @@ describe('#12 운영자 API', () => {
     const { room, host } = setup();
     expect(room.hostCommand(host, { type: 'open_room' }).ok).toBe(true);
     expect(room.phase).toBe('lobby');
-    for (const id of room.members().filter((m) => !m.isHost).map((m) => m.id)) room.apply(id);
     expect(room.hostCommand(host, { type: 'start_round' }).ok).toBe(true);
     expect(room.phase).toBe('calling');
   });
@@ -34,7 +32,6 @@ describe('#12 운영자 API', () => {
     const { room, host } = setup();
     room.hostCommand(host, { type: 'start_round' });
     const s = room.stage!.speakerId;
-    room.acceptCall(s, 1);
     room.startSpeech(s, 1);
     expect(room.hostCommand(host, { type: 'force_mute', turn: 1 }).ok).toBe(true);
     expect(room.floorHolder).toBeNull();
@@ -44,13 +41,11 @@ describe('#12 운영자 API', () => {
   it('다음 순서: 호명·발표 중 어디서든 바로 다음 사람을 호명한다', () => {
     const { room, host } = setup();
     room.hostCommand(host, { type: 'start_round' });
-    room.acceptCall(room.stage!.speakerId, 1);
     expect(room.hostCommand(host, { type: 'next', turn: 1 }).ok).toBe(true);
     expect(room.turn).toBe(2);
     expect(room.phase).toBe('calling');
 
     const s = room.stage!.speakerId;
-    room.acceptCall(s, 2);
     room.startSpeech(s, 2);
     expect(room.hostCommand(host, { type: 'next', turn: 1 })).toEqual({ ok: false, error: 'stale_turn' });
     expect(room.hostCommand(host, { type: 'next', turn: 2 }).ok).toBe(true);
@@ -63,12 +58,10 @@ describe('#12 운영자 API', () => {
     const { room, host, ids } = setup();
     room.hostCommand(host, { type: 'start_round' });
     const s = room.stage!.speakerId;
-    room.acceptCall(s, 1);
     room.startSpeech(s, 1);
     expect(room.hostCommand(host, { type: 'close_speeches' }).ok).toBe(true);
     expect(room.snapshot().queue).toEqual([]);
     expect(room.phase).toBe('speaking');
-    expect(room.apply(ids.find((id) => id !== s)!)).toEqual({ ok: false, error: 'wrong_phase' });
     room.endSpeech(s, 1);
     vi.advanceTimersByTime(10_000);
     expect(room.phase).toBe('finale');

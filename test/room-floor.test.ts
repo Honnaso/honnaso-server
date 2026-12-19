@@ -20,12 +20,10 @@ function setup() {
     const r = room.join({ connectionId: `c${i}` });
     if (!r.ok) throw new Error();
     ids.push(r.data.participantId);
-    room.apply(r.data.participantId);
   }
   room.hostCommand(h.data.participantId, { type: 'start_round' });
   const startCurrent = () => {
     const s = room.stage!.speakerId;
-    room.acceptCall(s, room.turn);
     room.startSpeech(s, room.turn);
     return s;
   };
@@ -33,11 +31,10 @@ function setup() {
 }
 
 describe('#3 단일 발언권과 송출 권한', () => {
-  it('접속 직후와 호명·수락만으로는 발언권이 없고, 시작을 눌러야 생긴다', () => {
+  it('접속 직후와 호명만으로는 발언권이 없고, 시작을 눌러야 생긴다', () => {
     const { room, log } = setup();
     const s = room.stage!.speakerId;
     expect(room.voiceFloor).toBeNull();
-    room.acceptCall(s, 1);
     expect(room.voiceFloor).toBeNull();
     expect(log).toEqual([]);
     room.startSpeech(s, 1);
@@ -48,7 +45,6 @@ describe('#3 단일 발언권과 송출 권한', () => {
   it('발언권은 현재 발표자 한 명뿐이고, 다른 사람은 시작할 수 없다', () => {
     const { room, ids } = setup();
     const s = room.stage!.speakerId;
-    room.acceptCall(s, 1);
     const other = ids.find((id) => id !== s)!;
     expect(room.startSpeech(other, 1)).toEqual({ ok: false, error: 'not_allowed' });
     room.startSpeech(s, 1);
