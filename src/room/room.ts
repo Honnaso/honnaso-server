@@ -422,6 +422,8 @@ export class Room {
         return this.startRound();
       case 'end_round':
         return this.endRound();
+      case 'hide_message':
+        return this.hideMessage(cmd.messageId);
       default:
         return fail('wrong_phase');
     }
@@ -537,6 +539,34 @@ export class Room {
 
   /** 새 회차 준비 직후 */
   protected onRoundReset(): void {}
+
+  // ─── 채팅 (#8) ──────────────────────────────────────────────────────
+
+  /**
+   * 채팅. 저장하지 않고 방 전체에 전달만 한다. 사연·채팅 속 명령문은 그냥 사용자 발화다.
+   * 입력 길이는 300자 [제안] (D-12)
+   */
+  chat(id: ParticipantId, text: string): Ack {
+    const m = this.#members.get(id);
+    if (!m) return fail('not_joined');
+    const body = text.trim();
+    if (body.length === 0 || body.length > LIMITS.chatMaxLength) return fail('invalid_input');
+    this.#output.broadcast(this, 'chat:message', {
+      id: randomUUID(),
+      senderId: m.id,
+      nickname: m.nickname,
+      text: body,
+      sentAt: Date.now(),
+    });
+    return okNull;
+  }
+
+  /** 운영자 메시지 숨김. 서버는 채팅을 갖고 있지 않으므로 숨길 id만 전달한다 (4-10) */
+  hideMessage(messageId: string): Ack {
+    if (messageId.length === 0 || messageId.length > 100) return fail('invalid_input');
+    this.#output.broadcast(this, 'chat:hidden', { messageId });
+    return okNull;
+  }
 
   // ─── 공감 (#6) ──────────────────────────────────────────────────────
 

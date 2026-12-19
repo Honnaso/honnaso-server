@@ -25,6 +25,10 @@ export function isJoinRequest(x: unknown): x is JoinRequest {
   return x.mode === 'live' && typeof x.roomCode === 'string' && optString(x.operatorKey);
 }
 
+export function isTextPayload(x: unknown): x is { text: string } {
+  return isObject(x) && typeof x.text === 'string';
+}
+
 export function isTurnPayload(x: unknown): x is { turn: number } {
   return isObject(x) && Number.isInteger(x.turn);
 }

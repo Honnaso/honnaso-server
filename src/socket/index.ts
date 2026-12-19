@@ -6,6 +6,7 @@ import type { TypedServer } from './output.js';
 import {
   isHostCommand,
   isJoinRequest,
+  isTextPayload,
   isTurnPayload,
   operatorKeyMatches,
   reject,
@@ -60,6 +61,11 @@ export function registerSocket(io: TypedServer, rooms: RoomRegistry, config: Con
 
     socket.on('queue:apply', (_req, ackRaw) => {
       withSession(socket, ackRaw, (room, id) => room.apply(id));
+    });
+
+    socket.on('chat:send', (req, ackRaw) => {
+      if (!isTextPayload(req)) return safeAck(ackRaw)(reject('invalid_input'));
+      withSession(socket, ackRaw, (room, id) => room.chat(id, req.text));
     });
 
     socket.on('host:command', (req, ackRaw) => {
