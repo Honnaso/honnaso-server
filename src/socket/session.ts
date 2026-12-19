@@ -1,5 +1,5 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
-import type { Ack, ErrorCode, JoinRequest, ParticipantId } from '../contract.js';
+import type { Ack, ErrorCode, HostCommand, JoinRequest, ParticipantId } from '../contract.js';
 import type { Room } from '../room/room.js';
 
 /** socket.data에 붙는 입장 정보 */
@@ -27,6 +27,15 @@ export function isJoinRequest(x: unknown): x is JoinRequest {
 
 export function isTurnPayload(x: unknown): x is { turn: number } {
   return isObject(x) && Number.isInteger(x.turn);
+}
+
+const HOST_COMMANDS = new Set(['open_room', 'start_round', 'force_mute', 'hide_message', 'next', 'close_speeches', 'end_round']);
+
+export function isHostCommand(x: unknown): x is HostCommand {
+  if (!isObject(x) || typeof x.type !== 'string' || !HOST_COMMANDS.has(x.type)) return false;
+  if (x.type === 'force_mute' || x.type === 'next') return Number.isInteger(x.turn);
+  if (x.type === 'hide_message') return typeof x.messageId === 'string';
+  return true;
 }
 
 /** 방 코드는 앞뒤 공백과 대소문자를 무시하고 비교한다 */

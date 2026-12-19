@@ -1,7 +1,19 @@
+import type { Ack, ParticipantId, SelfState } from '../contract.js';
 import type { Config } from '../config.js';
 import type { RoomRegistry } from '../room/registry.js';
+import type { Room } from '../room/room.js';
 import type { TypedServer } from './output.js';
-import { isJoinRequest, operatorKeyMatches, reject, roomCodeMatches, safeAck } from './session.js';
+import {
+  isHostCommand,
+  isJoinRequest,
+  isTurnPayload,
+  operatorKeyMatches,
+  reject,
+  roomCodeMatches,
+  safeAck,
+} from './session.js';
+
+type TypedSocket = Parameters<Parameters<TypedServer['on']>[1]>[0];
 
 /**
  * Socket.IO 연결 처리. 이벤트 이름과 페이로드는 src/contract.ts를 따른다.
@@ -10,12 +22,12 @@ import { isJoinRequest, operatorKeyMatches, reject, roomCodeMatches, safeAck } f
 export function registerSocket(io: TypedServer, rooms: RoomRegistry, config: Config): void {
   io.on('connection', (socket) => {
     socket.on('room:join', (req, ackRaw) => {
-      const ack = safeAck<import('../contract.js').SelfState>(ackRaw);
+      const ack = safeAck<SelfState>(ackRaw);
       if (!isJoinRequest(req)) return ack(reject('invalid_input'));
       if (socket.data.session) return ack(reject('duplicate'));
 
       let isHost = false;
-      let room;
+      let room: Room;
       if (req.mode === 'live') {
         if (!roomCodeMatches(req.roomCode, config.roomCode)) return ack(reject('invalid_code'));
         if (req.operatorKey !== undefined) {
@@ -39,10 +51,48 @@ export function registerSocket(io: TypedServer, rooms: RoomRegistry, config: Con
       ack(res);
     });
 
+    onTurn(socket, 'call:accept', (room, id, turn) => room.acceptCall(id, turn));
+    onTurn(socket, 'call:pass', (room, id, turn) => room.passCall(id, turn));
+    onTurn(socket, 'speech:start', (room, id, turn) => room.startSpeech(id, turn));
+    onTurn(socket, 'speech:end', (room, id, turn) => room.endSpeech(id, turn));
+
+    socket.on('queue:apply', (_req, ackRaw) => {
+      withSession(socket, ackRaw, (room, id) => room.apply(id));
+    });
+
+    socket.on('host:command', (req, ackRaw) => {
+      if (!isHostCommand(req)) return safeAck(ackRaw)(reject('invalid_input'));
+      withSession(socket, ackRaw, (room, id) => room.hostCommand(id, req));
+    });
+
     socket.on('disconnect', () => {
       const session = socket.data.session;
       if (session) session.room.disconnect(session.participantId, socket.id);
       rooms.closeSolo(socket.id);
     });
+  });
+}
+
+/** 입장한 현재 연결에서 온 요청만 방으로 넘긴다 */
+export function withSession<T>(
+  socket: TypedSocket,
+  ackRaw: unknown,
+  fn: (room: Room, id: ParticipantId) => Ack<T>,
+): void {
+  const ack = safeAck<T>(ackRaw);
+  const session = socket.data.session;
+  if (!session || session.room.disposed || !session.room.isCurrentConnection(session.participantId, socket.id)) {
+    return ack(reject('not_joined'));
+  }
+  ack(fn(session.room, session.participantId));
+}
+
+type TurnEvent = 'call:accept' | 'call:pass' | 'speech:start' | 'speech:end';
+
+/** turn만 싣는 발언 관련 요청 */
+function onTurn(socket: TypedSocket, event: TurnEvent, fn: (room: Room, id: ParticipantId, turn: number) => Ack): void {
+  socket.on(event, (req: unknown, ackRaw: unknown) => {
+    if (!isTurnPayload(req)) return safeAck(ackRaw)(reject('invalid_input'));
+    withSession(socket, ackRaw, (room, id) => fn(room, id, req.turn));
   });
 }
