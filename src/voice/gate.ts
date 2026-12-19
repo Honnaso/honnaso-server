@@ -6,11 +6,14 @@ import type { ParticipantId } from '../contract.js';
  * revoke는 발행 권한을 끈다(LiveKit이 트랙을 자동으로 내림). 키가 없으면 noVoice로 송출 없이 진행한다.
  */
 export interface VoiceGate {
+  /** 입장·재접속. 듣기 전용 토큰을 본인에게 보낸다 */
+  join(roomId: string, participantId: ParticipantId, turn: number): void;
   grant(roomId: string, participantId: ParticipantId, turn: number): void;
   revoke(roomId: string, participantId: ParticipantId, turn: number): void;
 }
 
 export const noVoice: VoiceGate = {
+  join() {},
   grant() {},
   revoke() {},
 };

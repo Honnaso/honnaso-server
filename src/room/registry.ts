@@ -13,7 +13,7 @@ export interface RegistryInit {
   liveSettings?: Partial<RoomSettings>;
   soloSettings?: Partial<RoomSettings>;
   random?: Random;
-  /** 음성 송출 권한 (#3) */
+  /** 라이브 방의 음성 송출 권한 (#3). 체험 방에는 넘기지 않는다 */
   voice?: VoiceGate;
   /**
    * 체험 방을 만든 직후 호출한다. 봇·예시 주입(src/solo)이 여기에 붙는다.
@@ -99,7 +99,8 @@ export class RoomRegistry {
       settings,
       output,
       random: this.#init.random,
-      voice: this.#init.voice,
+      // 음성 송출(LiveKit)은 라이브 방만. 혼자 체험은 항상 송출 없음
+      voice: mode === 'live' ? this.#init.voice : undefined,
     });
   }
 }

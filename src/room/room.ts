@@ -333,6 +333,7 @@ export class Room {
       existing.connectionId = opts.connectionId;
       if (opts.isHost) existing.isHost = true;
       this.changed();
+      if (!existing.isExample) this.#voice.join(this.id, existing.id, this.#turn);
       if (this.#round.phase === 'finale' && this.#round.result?.winners.some((w) => w.id === existing.id)) {
         queueMicrotask(() => this.#output.send(this, existing.id, 'reward:cards', { cards: this.cardsFor(existing.id) }));
       }
@@ -352,6 +353,7 @@ export class Room {
       connectionId: opts.connectionId,
     };
     this.#members.set(member.id, member);
+    if (!member.isExample) this.#voice.join(this.id, member.id, this.#turn);
     if (!member.isExample && this.#round.phase === 'lobby' && !this.#round.welcomed) {
       this.#round.welcomed = true;
       this.say('welcome');
