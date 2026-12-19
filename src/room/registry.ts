@@ -15,8 +15,17 @@ export interface RegistryInit {
   random?: Random;
   /** 음성 송출 권한 (#3) */
   voice?: VoiceGate;
-  /** 체험 방을 만든 직후 호출한다. 봇·예시 주입(src/solo)이 여기에 붙는다 */
-  onSoloCreated?: (room: Room) => void;
+  /**
+   * 체험 방을 만든 직후 호출한다. 봇·예시 주입(src/solo)이 여기에 붙는다.
+   * 돌려준 driver는 방 상태가 바뀔 때마다 onChange를 받고, 방을 닫을 때 dispose된다.
+   */
+  soloDriver?: (room: Room) => SoloDriver;
+}
+
+/** 체험 방을 사람과 같은 메서드로 움직이는 쪽 (src/solo) */
+export interface SoloDriver {
+  onChange(): void;
+  dispose(): void;
 }
 
 /**
@@ -25,7 +34,7 @@ export interface RegistryInit {
  */
 export class RoomRegistry {
   readonly live: Room;
-  readonly #solo = new Map<string, Room>();
+  readonly #solo = new Map<string, { room: Room; driver?: SoloDriver }>();
   readonly #init: RegistryInit;
 
   constructor(init: RegistryInit) {
@@ -36,20 +45,30 @@ export class RoomRegistry {
   /** ownerKey(socket id)마다 체험 방 하나. 이미 있으면 버리고 새로 만든다. */
   openSolo(ownerKey: string): Room {
     this.closeSolo(ownerKey);
-    const room = this.#create(randomUUID(), 'solo', null, this.#init.soloSettings);
-    this.#solo.set(ownerKey, room);
-    this.#init.onSoloCreated?.(room);
+    const entry: { room?: Room; driver?: SoloDriver } = {};
+    const base = this.#init.output;
+    const output: RoomOutput | undefined =
+      base && this.#init.soloDriver
+        ? { ...base, changed: (r) => (base.changed(r), entry.driver?.onChange()) }
+        : this.#init.soloDriver
+          ? { changed: () => entry.driver?.onChange(), send: () => {}, broadcast: () => {} }
+          : base;
+    const room = this.#create(randomUUID(), 'solo', null, this.#init.soloSettings, output);
+    entry.room = room;
+    entry.driver = this.#init.soloDriver?.(room);
+    this.#solo.set(ownerKey, { room, driver: entry.driver });
     return room;
   }
 
   getSolo(ownerKey: string): Room | undefined {
-    return this.#solo.get(ownerKey);
+    return this.#solo.get(ownerKey)?.room;
   }
 
   closeSolo(ownerKey: string): void {
-    const room = this.#solo.get(ownerKey);
-    if (!room) return;
-    room.dispose();
+    const entry = this.#solo.get(ownerKey);
+    if (!entry) return;
+    entry.driver?.dispose();
+    entry.room.dispose();
     this.#solo.delete(ownerKey);
   }
 
@@ -62,7 +81,13 @@ export class RoomRegistry {
     this.live.dispose();
   }
 
-  #create(id: string, mode: 'live' | 'solo', roomCode: string | null, settings?: Partial<RoomSettings>): Room {
+  #create(
+    id: string,
+    mode: 'live' | 'solo',
+    roomCode: string | null,
+    settings?: Partial<RoomSettings>,
+    output: RoomOutput | undefined = this.#init.output,
+  ): Room {
     const random = this.#init.random ?? Math.random;
     const topics = this.#init.content.topics;
     return new Room({
@@ -72,7 +97,7 @@ export class RoomRegistry {
       roomCode,
       content: this.#init.content,
       settings,
-      output: this.#init.output,
+      output,
       random: this.#init.random,
       voice: this.#init.voice,
     });

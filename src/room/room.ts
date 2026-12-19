@@ -795,9 +795,35 @@ export class Room {
 
   /** 선물 박스: 카드 내용은 공감왕에게만 보낸다. 공동 1등이면 각자 모든 카드를 받는다 */
   #deliverCards(): void {
-    for (const w of this.#round.result?.winners ?? []) {
-      this.#output.send(this, w.id, 'reward:cards', { cards: this.cardsFor(w.id) });
+    for (const w of this.#round.result?.winners ?? []) this.sendCards(w.id);
+  }
+
+  /** 한 사람에게 선물 박스를 보낸다. 마무리 단계에서만 (혼자 체험의 카드 수령 체험도 이 경로) */
+  sendCards(id: ParticipantId): Ack {
+    if (!this.#members.has(id)) return fail('not_joined');
+    if (this.#round.phase !== 'finale') return fail('wrong_phase');
+    this.#output.send(this, id, 'reward:cards', { cards: this.cardsFor(id) });
+    return okNull;
+  }
+
+  /**
+   * 예시(봇) 발표 원고를 무대에 올린다 (4-9, D-23). 클라이언트가 브라우저 음성으로 읽고 "예시" 표시를 붙인다.
+   * isExample 참가자가 호명됐을 때만 받는다. 사람 발표자에게는 텍스트 경로가 없다.
+   */
+  setExampleScript(id: ParticipantId, turn: number, script: string): Ack {
+    const m = this.#members.get(id);
+    if (!m) return fail('not_joined');
+    if (!m.isExample) return fail('not_allowed');
+    if (turn !== this.#turn) return fail('stale_turn');
+    const stage = this.#round.stage;
+    if (stage?.speakerId !== id || (this.#round.phase !== 'calling' && this.#round.phase !== 'speaking')) {
+      return fail('wrong_phase');
     }
+    const text = script.trim();
+    if (text.length === 0) return fail('invalid_input');
+    stage.exampleScript = text;
+    this.changed();
+    return okNull;
   }
 
   /** 다음 호명 또는 발표 마감 */

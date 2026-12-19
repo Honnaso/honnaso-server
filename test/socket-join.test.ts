@@ -81,7 +81,8 @@ describe('#1 room:join', () => {
 
     expect(state.mode).toBe('solo');
     expect(state.roomCode).toBeNull();
-    expect(state.participants).toHaveLength(1);
+    // 본인과 예시 참가자뿐, 다른 체험자는 보이지 않는다 (#11)
+    expect(state.participants.filter((p) => !p.isExample)).toHaveLength(1);
     expect(app.rooms.soloCount).toBe(2);
     expect(app.rooms.live.connectedCount()).toBe(0);
   });
